@@ -90,7 +90,7 @@ struct SettingsWidePane<General: View>: View {
         NavigationLink("网络连接") { DeferredPage { ConnectionSettings() } }
         NavigationLink("图片缓存") { DeferredPage { ArtworkCacheSettings() } }
         NavigationLink("诊断日志") { DeferredPage { DiagnosticView() } }
-        NavigationLink("版本与更新") { DeferredPage { VersionPanel() } }
+        NavigationLink("版本信息") { DeferredPage { VersionPanel() } }
       }.navigationTitle(choice.rawValue)
     case .webdav: WebBackup()
     case .about: AboutPanel()

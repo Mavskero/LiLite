@@ -90,7 +90,7 @@ import SwiftUI
         .modifier(NightCanvas())
         .modifier(ImageDisplaySource())
         .preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
-        .modifier(NativeTheme()).modifier(UpdatePrompt())
+        .modifier(NativeTheme())
         .onChange(of: accounts.state.active, initial: true) { previous, uid in
           if previous != uid { sleepTimer.cancel() }
           CastState.shared.end()

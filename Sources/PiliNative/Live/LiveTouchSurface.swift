@@ -18,7 +18,8 @@ struct LiveTouchSurface: View {
         .simultaneousGesture(DragGesture(minimumDistance:16).onChanged { v in
           guard touch?.acceptsPan != false else{return}
           if axis == nil {
-            axis=PlayerSlide.axis(dx:v.translation.width,dy:v.translation.height,x:v.startLocation.x,width:g.size.width,levels:levels,screen:screen)
+            axis = PlayerSlide.axis(v.translation, from: v.startLocation, size: g.size,
+              levels: levels, screen: screen, diagonal: true)
             if axis == .brightness { tracker = .init(start: WindowMetrics.brightness, brightness: true) }
             if axis == .volume { tracker = .init(start: PlayerVolume.current(player), brightness: false) }
           }
@@ -35,7 +36,14 @@ struct LiveTouchSurface: View {
             }
           default: break
           }
-        }.onEnded{ _ in axis=nil; changed=false;hint=nil;tracker=nil })
+        }.onEnded { v in
+          if touch?.acceptsPan != false, axis == .diagonalFullscreen,
+            PlayerSlide.completesFullscreenDiagonal(v.translation, from: v.startLocation, size: g.size) {
+            TouchFeedback.light()
+            expand()
+          }
+          axis = nil; changed = false; hint = nil; tracker = nil
+        })
         .overlay { if let hint {Text(hint).font(.subheadline.monospacedDigit()).padding(8).foregroundStyle(.white)
           .background(.black.opacity(0.65),in:Capsule()).allowsHitTesting(false)} }
     }

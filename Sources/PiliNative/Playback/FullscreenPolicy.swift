@@ -41,39 +41,37 @@ enum FullscreenMode: Int, CaseIterable {
 }
 
 enum PlayerSlide {
-  enum Axis { case seek, brightness, volume, fullscreen }
-  /// On (the default): a horizontal swipe moves by `seekSpan`, as the official client. Off: the
-  /// fixed "横滑整屏" seconds or percentage.
-  static let seekCurveKey = "player.seekCurve"
+  enum Axis { case seek, brightness, volume, fullscreen, diagonalFullscreen }
   /// How far a finger travels from where it went down before its slide's direction is decided,
   /// as in the official client (`singlePan:`, 10 pt), which is also how far a long press allows.
   static let decisionDistance: Double = 10
-  static func axis(dx: Double, dy: Double, x: Double, width: Double, levels: Bool, screen: Bool) -> Axis? {
-    guard width > 0 else { return nil }
-    if abs(dx) > 3 * abs(dy) { return .seek }
-    guard abs(dy) > 3 * abs(dx) else { return nil }
-    if x < width / 3 { return levels ? .brightness : nil }
-    if x >= width * 2 / 3 { return levels ? .volume : nil }
+  static func axis(_ travel: CGSize, from start: CGPoint, size: CGSize, levels: Bool,
+    screen: Bool, diagonal: Bool) -> Axis? {
+    guard size.width > 0, size.height > 0 else { return nil }
+    if diagonal, isFullscreenDiagonal(travel, from: start, size: size) { return .diagonalFullscreen }
+    if abs(travel.width) > 1.5 * abs(travel.height) { return .seek }
+    guard abs(travel.height) > 3 * abs(travel.width) else { return nil }
+    if start.x < size.width / 3 { return levels ? .brightness : nil }
+    if start.x >= size.width * 2 / 3 { return levels ? .volume : nil }
     return screen ? .fullscreen : nil
   }
-  /// As the official client: a horizontal seek is cancelled while the finger is in the top 30 %
-  /// of the picture and within 10 % of either side ("松开手指，取消进退").
-  static func cancelsSeek(_ p: CGPoint, size: CGSize) -> Bool {
-    guard size.width > 0, size.height > 0 else { return false }
-    return p.y < size.height * 0.3 && (p.x > size.width * 0.9 || p.x < size.width * 0.1)
+
+  private static func isFullscreenDiagonal(_ travel: CGSize, from start: CGPoint, size: CGSize) -> Bool {
+    let up = -travel.height
+    return start.x <= size.width / 3 && start.y >= size.height * 2 / 3
+      && travel.width > 0 && up >= travel.width * 0.6 && up <= travel.width * 1.7
   }
-  /// Seconds a swipe across the whole picture moves, by the video's length (the official
-  /// client's curve): the whole video up to a minute, then rising to 100 s at 23 minutes, 120 s
-  /// at 45 minutes and towards about 400 s for very long videos.
-  static func seekSpan(duration: Double) -> Double {
+
+  static func completesFullscreenDiagonal(_ travel: CGSize, from start: CGPoint, size: CGSize) -> Bool {
+    hypot(travel.width, travel.height) >= 48 && isFullscreenDiagonal(travel, from: start, size: size)
+  }
+
+  /// Drag the current playhead by the same fraction of the duration as the finger travels.
+  static func scrubTime(from seconds: Double, travel: Double, width: Double, duration: Double) -> Double {
     guard duration.isFinite, duration > 0 else { return 0 }
-    let s = duration
-    let span: Double
-    if s < 60 { span = s }
-    else if s < 1380 { span = 100 - pow((s - 1380) / 209, 2) }
-    else if s < 2700 { span = 100 + pow((s - 1380) / 295, 2) }
-    else { span = atan((s - 2700) / 1000) * 177 + 120 }
-    return min(s, max(1, span.rounded(.down)))
+    let start = seconds.isFinite ? min(duration, max(0, seconds)) : 0
+    guard travel.isFinite, width.isFinite, width > 0 else { return start }
+    return min(duration, max(0, start + travel / width * duration))
   }
   /// Brightness / volume while sliding, as the official client's tracker: the level moves by the
   /// finger's travel over the picture's height times a factor (brightness 0.5, volume 1.5), and

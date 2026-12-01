@@ -37,6 +37,7 @@ GallerySettings/长按缩略图显示菜单	enableImgMenu 长按/右键显示图
 GallerySettings/预览实况照片	enableLivePhoto 开启则以视频形式预览 Live Photo，否则预览静态图片 预览 Live Photo	images.live	true
 InteractionScaleOptions/指示器高度	refreshDisplacement 刷新指示器高度 当前指示器高度:  , 刷新滑动距离	list.refreshDisplacement	20.0
 InteractionScaleOptions/起始距离	touchSlopH 当前:「 」，系统默认值 横向滑动阈值	gesture.horizontalThreshold	24.0
+InteractionScaleOptions/边缘侧滑宽度	返回手势触发区域	gesture.backEdgeWidth	28.0
 MediaProfilePanel/直播	liveQualityCellular 当前画质 蜂窝网络直播默认画质 liveQuality 直播默认画质
 MediaProfilePanel/音质	defaultAudioQaCellular 当前音质 蜂窝网络音质 defaultAudioQa 默认音质
 MotionSettings/卡片展开	一镜到底 缩放转场 系统缩放
@@ -66,7 +67,6 @@ PlayerPreferencePanel/快速收藏	enableQuickFav 快速收藏 点击设置默�
 PlayerPreferencePanel/扩大竖屏视频画面	enableVerticalExpand 小屏竖屏视频宽高比由16:9扩大至1:1（不支持收起）；横屏适配时，扩大至9:16 竖屏扩大展示	layout.verticalMedia	false
 PlayerPreferencePanel/投币时同时点赞	coinWithLike	detail.coinLike	false
 PlayerPreferencePanel/拖动时预览画面	showSeekPreview 滑动跳转预览视频缩略图	player.seekPreview	true
-PlayerPreferencePanel/按视频时长比例滑动	useRelativeSlide 滑动快进/快退使用相对时长	player.relativeSeek	false
 PlayerPreferencePanel/提前载入播放器	preInitPlayer 提前初始化播放器 相对减少手动播放加载时间	play.preinitialize	false
 PlayerPreferencePanel/播完退出全屏	enableAutoExit 自动退出全屏 视频结束播放时退出全屏	theater.autoExit	true
 PlayerPreferencePanel/播放器调整仅用于本次播放	tempPlayerConf 弹幕、字幕及部分设置中没有的设置除外 播放器设置仅对当前生效	play.temporaryPreferences	false
@@ -78,7 +78,6 @@ PlayerPreferencePanel/显示视频章节	showViewPoints 显示视频分段信息
 PlayerPreferencePanel/显示评论入口	showVideoReply 显示视频评论	detail.replies	true
 PlayerPreferencePanel/显示高能进度条	showDmChart 显示高能进度条 高能进度条反应了在时域上，单位时间内弹幕发送量的变化趋势	player.trend	false
 PlayerPreferencePanel/横屏时展开简介	exapndIntroPanelH	detail.expandWide	false
-PlayerPreferencePanel/横滑进度随视频时长调整	滑动快进/快退 横滑整屏 按时长自动	player.seekCurve	true
 PlayerPreferencePanel/滚轮调节音量	enableScrollVolume 滚轮调节音量	player.scrollVolume	true
 PlayerPreferencePanel/画中画时暂停加载视频弹幕	pipNoDanmaku 当弹幕开关开启时，小窗屏蔽弹幕以获得较好的体验 画中画不加载弹幕	dm.quietPiP	false
 PlayerPreferencePanel/续播上次观看的分 P	continuePlayingPart 显示继续播放分P提示	play.continuePart	true
@@ -154,7 +153,6 @@ TypographyPanel/字号	textScale
 TypographyPanel/字重	appFontWeightV2
 VODLineSettings/进入时测速	cdnSpeedTest CDN 测速 测速通过模拟加载视频实现，注意流量消耗，结果仅供参考	vod.speedTest	true
 VODLineSettings/音频单独选线	disableAudioCDN 直接采用备用 URL，可解决部分视频无声 音频不跟随 CDN 设置	vod.independentAudio	false
-VersionPanel/提醒新版本	autoUpdate 检查更新 每次启动时检查是否需要更新	updates.automatic	true
 ViewportSettings/双指允许缩小画面	enableShrinkVideoSize 启用双指缩小视频	player.shrink	true
 ViewportSettings/底部进度条	btmProgressBehavior 底部进度条展示	player.bottomProgress	0
 ViewportSettings/延长播放控件显示时间	enableLongShowControl 延长播放控件显示时间 开启后延长至30秒，便于屏幕阅读器滑动切换控件焦点	player.longControls	false

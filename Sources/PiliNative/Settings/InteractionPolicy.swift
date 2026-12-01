@@ -16,6 +16,30 @@ enum InterfaceInteraction {
     bounded(value, within: 0.5...2, fallback: 1)
   }
 }
+
+enum BackSwipe {
+  static let key = "gesture.backEdgeWidth"
+  static let defaultWidth = 28.0
+  static let widths: ClosedRange<Double> = 8...96
+
+  /// A swipe goes inward from either edge. Reserve at most a quarter of a narrow pane per side.
+  static func direction(from x: Double, width: Double, setting: Double) -> Double? {
+    guard width.isFinite, width > 0, (0...width).contains(x) else { return nil }
+    let edge = min(width / 4, InterfaceInteraction.bounded(setting, within: widths, fallback: defaultWidth))
+    if x <= edge { return 1 }
+    if x >= width - edge { return -1 }
+    return nil
+  }
+
+  static func isInward(x: Double, y: Double, direction: Double) -> Bool {
+    x * direction > 1.75 * abs(y)
+  }
+
+  static func completes(distance: Double, speed: Double, width: Double) -> Bool {
+    (distance >= min(100, width / 4) && speed > -200) || (distance >= 24 && speed > 500)
+  }
+}
+
 struct PlaybackEntryID: Equatable {
   let source: String, cid: Int64, owner: String?
 }

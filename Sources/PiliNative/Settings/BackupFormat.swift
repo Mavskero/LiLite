@@ -159,6 +159,7 @@ enum BackupFormat {
       .init("springDescription", ["scrollSpring"], .spring),
       .init("pageTransition", ["controls", "numbers", "layout.pageMotion"], .integer),
       .init("touchSlopH", ["controls", "numbers", "gesture.horizontalThreshold"], .number),
+      .init("backEdgeWidth", ["controls", "numbers", BackSwipe.key], .number),
       .init("refreshDisplacement", ["controls", "numbers", "list.refreshDisplacement"], .number),
       .init("uiScale", ["controls", "numbers", "layout.interfaceScale"], .number),
       .init("playerVolume", ["controls", "numbers", "audio.gainPercent"], .number),

@@ -88,6 +88,7 @@ InteractionScaleOptions/横向滑动
 InteractionScaleOptions/比例
 InteractionScaleOptions/界面缩放
 InteractionScaleOptions/起始距离
+InteractionScaleOptions/边缘侧滑宽度
 LiveCDNSettings/HTTPS 地址或主机名
 LiveCDNSettings/使用直播间默认线路
 MediaBufferSettings/点播缓冲（MB）
@@ -146,7 +147,6 @@ PlayerPreferencePanel/快速收藏夹
 PlayerPreferencePanel/扩大竖屏视频画面
 PlayerPreferencePanel/投币时同时点赞
 PlayerPreferencePanel/拖动时预览画面
-PlayerPreferencePanel/按视频时长比例滑动
 PlayerPreferencePanel/提前载入播放器
 PlayerPreferencePanel/播完退出全屏
 PlayerPreferencePanel/播放器调整仅用于本次播放
@@ -163,7 +163,6 @@ PlayerPreferencePanel/显示评论入口
 PlayerPreferencePanel/显示高能进度条
 PlayerPreferencePanel/横屏时在侧栏打开 UP 主空间
 PlayerPreferencePanel/横屏时展开简介
-PlayerPreferencePanel/横滑进度随视频时长调整
 PlayerPreferencePanel/滚轮调节音量
 PlayerPreferencePanel/画中画时暂停加载视频弹幕
 PlayerPreferencePanel/画面布局
@@ -257,7 +256,7 @@ SettingsView/深色模式调暗网络图片
 SettingsView/清空搜索记录
 SettingsView/滚动弹幕区域
 SettingsView/点按弹幕时悬停
-SettingsView/版本与更新
+SettingsView/版本信息
 SettingsView/画面与音轨
 SettingsView/界面与手势
 SettingsView/番剧首页显示更新日历
@@ -310,8 +309,6 @@ VODLineSettings/优先线路
 VODLineSettings/进入时测速
 VODLineSettings/选择最快
 VODLineSettings/音频单独选线
-VersionPanel/提醒新版本
-VersionPanel/检查更新
 ViewportSettings/双指允许缩小画面
 ViewportSettings/底部进度条
 ViewportSettings/延长播放控件显示时间

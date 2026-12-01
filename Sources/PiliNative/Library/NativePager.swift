@@ -64,7 +64,6 @@ private struct NativePagerHost<Page: View>: UIViewControllerRepresentable {
   weak var motion: NativePageMotion?
   private var pending: (() -> Void)?
   private var select: ((Int) -> Void)?
-  private weak var linkedNavigation: UINavigationController?
   private var closed = false
   private var moving: Bool { scroll.isTracking || scroll.isDragging || scroll.isDecelerating || animating }
   override func loadView() {
@@ -82,13 +81,8 @@ private struct NativePagerHost<Page: View>: UIViewControllerRepresentable {
     scroll.panGestureRecognizer.addTarget(self, action: #selector(panStateChanged(_:)))
     view.addSubview(scroll)
   }
-  override func viewDidAppear(_ animated: Bool) {
-    super.viewDidAppear(animated)
-    linkBackGestures()
-  }
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
-    linkBackGestures()
     let next = view.bounds.size
     guard next != size, next.width > 0, next.height > 0 else { return }
     if size != .zero { scroll.piliStopScrolling() }
@@ -227,12 +221,6 @@ private struct NativePagerHost<Page: View>: UIViewControllerRepresentable {
     if gesture.state == .cancelled || gesture.state == .failed {
       DispatchQueue.main.async { [weak self] in self?.settled() }
     }
-  }
-  private func linkBackGestures() {
-    guard let nav = navigationController, nav !== linkedNavigation else { return }
-    linkedNavigation = nav
-    if let edge = nav.interactivePopGestureRecognizer { scroll.panGestureRecognizer.require(toFail: edge) }
-    if let content = nav.piliContentPopGesture { scroll.panGestureRecognizer.require(toFail: content) }
   }
   func close() {
     closed = true

@@ -185,11 +185,6 @@ struct SearchView: View {
         landing.background { Color(uiColor: .systemBackground).ignoresSafeArea() }
       }
     }
-    .background {
-      // There is no navigation bar on this page: a swipe to the right goes Back. The results'
-      // section pager brings its own (from its edge, once past the first section).
-      if term.isEmpty && !standalone { LeadingEdgeNavigation(fullWidth: true).frame(width: 0, height: 0) }
-    }
   }
   private var header: some View {
     HStack(spacing: 10) {

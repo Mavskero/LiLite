@@ -40,8 +40,7 @@ private struct VideoPageNavigation: ViewModifier {
   @State private var departure = VideoPageDeparture()
   func body(content: Content) -> some View {
     content.background {
-      // Back from anywhere on the page but the player, whose sideways drags seek.
-      LeadingEdgeNavigation(fullWidth: true) {
+      MotionProbe {
         departure.navigation = $0
         departure.page = $0.topViewController
       }.frame(width: 0, height: 0)

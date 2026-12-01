@@ -1,264 +1,207 @@
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
-/// A pushed page can reserve its leading edge for Back while keeping its horizontal pager
-/// or player controls interactive elsewhere. At the root, the pager owns the entire width.
-struct LeadingEdgeNavigation: UIViewControllerRepresentable {
-  var fullWidth = false
-  var didAttach: (UINavigationController) -> Void = { _ in }
+/// Resolve horizontal gestures at the UIKit level before SwiftUI drags and scroll views start.
+private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
+  enum Priority: Int { case navigation, page, fullscreen }
+
+  let priority: Priority
+  private let canStart: () -> Bool
+  private let handle: (PriorityEdgePan) -> Void
+  private(set) var inward = 1.0
+  private(set) var start: CGPoint?
+
+  init(priority: Priority, canStart: @escaping () -> Bool, handle: @escaping (PriorityEdgePan) -> Void) {
+    self.priority = priority
+    self.canStart = canStart
+    self.handle = handle
+    super.init(target: nil, action: nil)
+    delegate = self
+    maximumNumberOfTouches = 1
+    addTarget(self, action: #selector(changed))
+  }
+
+  @objc private func changed() { handle(self) }
+
+  override func reset() {
+    super.reset()
+    start = nil
+  }
+
+  private func direction(at point: CGPoint, in host: UIView) -> Double? {
+    let setting = (UserDefaults.standard.object(forKey: BackSwipe.key) as? NSNumber)?.doubleValue
+      ?? BackSwipe.defaultWidth
+    return BackSwipe.direction(from: point.x - host.bounds.minX, width: host.bounds.width, setting: setting)
+  }
+
+  func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    guard let host = view, canStart() else { return false }
+    if start != nil { return true }
+    let position = touch.location(in: host)
+    guard direction(at: position, in: host) != nil else { return false }
+    start = position
+    return true
+  }
+
+  func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+    guard let host = view, let start, canStart() else { return false }
+    let movement = translation(in: host)
+    let directionSample = movement == .zero ? velocity(in: host) : movement
+    guard let direction = direction(at: start, in: host),
+      BackSwipe.isInward(x: directionSample.x, y: directionSample.y, direction: direction) else { return false }
+    inward = direction
+    return true
+  }
+
+  func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+    guard let host = view, let otherView = other.view,
+      otherView.isDescendant(of: host) || host.isDescendant(of: otherView) else { return false }
+    if let other = other as? PriorityEdgePan {
+      if priority != other.priority { return priority.rawValue > other.priority.rawValue }
+      return host !== otherView && host.isDescendant(of: otherView)
+    }
+    return true
+  }
+
+  var completed: Bool {
+    guard let host = view else { return false }
+    return BackSwipe.completes(distance: translation(in: host).x * inward,
+      speed: velocity(in: host).x * inward, width: host.bounds.width)
+  }
+}
+
+@MainActor final class NavigationEdgeBack: NSObject {
+  private static var key: UInt8 = 0
+  private weak var nav: UINavigationController?
+  private weak var systemPage: UIViewController?
+  private var driver: LeadingPopTransition?
+
+  static func install(on nav: UINavigationController) {
+    for gesture in [nav.interactivePopGestureRecognizer, nav.piliContentPopGesture].compactMap({ $0 }) {
+      gesture.isEnabled = false
+      // UIKit can update isEnabled during a transition. Keep its fixed-width touch gestures inactive.
+      gesture.allowedTouchTypes = []
+    }
+    guard objc_getAssociatedObject(nav, &key) == nil else { return }
+    let back = NavigationEdgeBack(nav: nav)
+    let pan = PriorityEdgePan(priority: .navigation, canStart: { [weak back] in back?.pageToPop != nil },
+      handle: { [weak back] in back?.drag($0) })
+    nav.view.addGestureRecognizer(pan)
+    objc_setAssociatedObject(nav, &key, back, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+  }
+
+  private init(nav: UINavigationController) { self.nav = nav }
+
+  private var pageToPop: UIViewController? {
+    guard let nav, nav.viewControllers.count > 1, let top = nav.topViewController,
+      nav.visibleViewController === top, !top.navigationItem.hidesBackButton,
+      nav.presentedViewController == nil, top.presentedViewController == nil,
+      nav.transitionCoordinator == nil, driver == nil, !CardZoom.busy else { return nil }
+    return top
+  }
+
+  private func drag(_ pan: PriorityEdgePan) {
+    guard let nav, let host = pan.view else { return }
+    let translation = pan.translation(in: host), speed = pan.velocity(in: host)
+    let progress = min(1, max(0, pan.inward * translation.x / max(1, host.bounds.width)))
+    switch pan.state {
+    case .began:
+      guard let page = pageToPop, let start = pan.start else { return }
+      // Let UIKit supply its own zoom animator on pages opened with the system transition.
+      if CardZoom.systemZoom(page) || UIAccessibility.isReduceMotionEnabled {
+        systemPage = page
+        return
+      }
+      let transition = LeadingPopTransition()
+      driver = transition
+      transition.begin(in: nav, rtl: pan.inward < 0, touch: start) { [weak self] in self?.driver = nil }
+    case .changed:
+      driver?.update(progress, translation: translation)
+    case .ended:
+      if let driver {
+        let folded = min(1, max(0, pan.inward * translation.x / CardZoom.dragSpan(host.bounds.width)))
+        let finish = driver.zooming
+          ? pan.inward * speed.x > 300 || (folded >= 0.25 && pan.inward * speed.x > -200)
+          : pan.completed
+        driver.end(finish: finish, velocity: speed)
+      } else if let systemPage, pageToPop === systemPage, pan.completed {
+        nav.popViewController(animated: true)
+      }
+      systemPage = nil
+    case .failed, .cancelled:
+      driver?.end(finish: false, velocity: .zero)
+      systemPage = nil
+    default: break
+    }
+  }
+}
+
+/// A presented player, overlay, or page action can claim Back before the navigation stack.
+struct PageEdgeAction: UIViewControllerRepresentable {
+  var active = true
+  var fullscreen = false
+  var requiresPresentedOrPushed = false
+  let action: () -> Void
+
   func makeUIViewController(context: Context) -> Probe { Probe() }
   func updateUIViewController(_ probe: Probe, context: Context) {
-    probe.fullWidth = fullWidth
-    probe.didAttach = didAttach
+    probe.action = active ? action : nil
+    probe.fullscreen = fullscreen
+    probe.requiresPresentedOrPushed = requiresPresentedOrPushed
+    probe.attach()
   }
   static func dismantleUIViewController(_ probe: Probe, coordinator: ()) { probe.detach() }
 
-  final class Probe: UIViewController, UIGestureRecognizerDelegate {
-    var fullWidth = false
-    var didAttach: (UINavigationController) -> Void = { _ in }
-    private weak var nav: UINavigationController?
-    private weak var owner: UIViewController?
-    private var pan: UIPanGestureRecognizer?
-    private var contentWasEnabled: Bool?
-    private var driver: LeadingPopTransition?
+  final class Probe: UIViewController {
+    var action: (() -> Void)?
+    var fullscreen = false
+    var requiresPresentedOrPushed = false
     private var visible = false
+    private var pan: PriorityEdgePan?
 
     override func loadView() {
       view = UIView()
       view.isUserInteractionEnabled = false
     }
-    private var edgeWasEnabled: Bool?
     override func viewDidAppear(_ animated: Bool) {
       super.viewDidAppear(animated)
       visible = true
-      uncover()
       attach()
     }
     override func viewWillDisappear(_ animated: Bool) {
       super.viewWillDisappear(animated)
       visible = false
-      // Covered by something presented over the page (a picture viewer), not left: Back stays
-      // off, the system's edge swipe too, so a swipe inside the cover never pops the page beneath.
-      if let nav, let owner, nav.topViewController === owner,
-        nav.view.window?.rootViewController?.presentedViewController != nil {
-        if edgeWasEnabled == nil, let edge = nav.interactivePopGestureRecognizer {
-          edgeWasEnabled = edge.isEnabled
-          edge.isEnabled = false
-        }
-        return
-      }
       detach()
     }
-    private func uncover() {
-      if let edgeWasEnabled { nav?.interactivePopGestureRecognizer?.isEnabled = edgeWasEnabled }
-      edgeWasEnabled = nil
+
+    private var available: Bool {
+      guard visible, action != nil else { return false }
+      guard requiresPresentedOrPushed else { return true }
+      guard let nav = navigationController else { return false }
+      return nav.viewControllers.count > 1 || nav.presentingViewController != nil
+        || nav.parent?.presentingViewController != nil
     }
-    private func attach() {
-      guard visible, driver == nil, let nav = navigationController, nav.viewControllers.count > 1,
-        let owner = nav.topViewController, let host = owner.viewIfLoaded,
-        view.isDescendant(of: host) else { return }
-      // A page the system's zoom opened goes back by the zoom's own gestures.
-      guard !CardZoom.systemZoom(owner) else { detach(); return }
-      didAttach(nav)
-      // One Back swipe per page: a second probe on the same page (a pager's inside a page that
-      // has its own) would wait on the first while the first waits on it, and neither would run.
-      if let holder = Self.claims.object(forKey: owner), holder !== self, holder.pan != nil { return }
-      Self.claims.setObject(self, forKey: owner)
-      if self.owner !== owner || pan == nil {
-        detach()
-        Self.claims.setObject(self, forKey: owner)
-        self.nav = nav
-        self.owner = owner
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(drag(_:)))
-        pan.maximumNumberOfTouches = 1
-        pan.delegate = self
-        host.addGestureRecognizer(pan)
-        self.pan = pan
-      }
-      if contentWasEnabled == nil, let content = nav.piliContentPopGesture {
-        contentWasEnabled = content.isEnabled
-        content.isEnabled = false
-      }
+
+    func attach() {
+      guard available, let marker = viewIfLoaded, marker.window != nil,
+        let parentView = parent?.viewIfLoaded else { detach(); return }
+      let page = navigationController?.topViewController?.viewIfLoaded
+      let host = page.flatMap { marker.isDescendant(of: $0) ? $0 : nil } ?? parentView
+      if pan?.view === host { return }
+      detach()
+      let swipe = PriorityEdgePan(priority: fullscreen ? .fullscreen : .page,
+        canStart: { [weak self] in self?.available == true },
+        handle: { [weak self] pan in
+          if pan.state == .ended, pan.completed { self?.action?() }
+        })
+      host.addGestureRecognizer(swipe)
+      pan = swipe
     }
+
     func detach() {
-      uncover()
-      if let contentWasEnabled { nav?.piliContentPopGesture?.isEnabled = contentWasEnabled }
-      contentWasEnabled = nil
-      // Restore the shared recognizer before the next page appears. Keep our own pan
-      // alive until UIKit finishes or cancels the interaction that it is driving.
-      guard driver == nil else { return }
       if let pan { pan.view?.removeGestureRecognizer(pan) }
       pan = nil
-      if let owner, Self.claims.object(forKey: owner) === self { Self.claims.removeObject(forKey: owner) }
-      nav = nil
-      owner = nil
-    }
-    @MainActor private static let claims = NSMapTable<UIViewController, Probe>.weakToWeakObjects()
-    private func sign(_ view: UIView) -> CGFloat {
-      view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1
-    }
-    private func atEdge(_ point: CGPoint, in host: UIView) -> Bool {
-      (sign(host) > 0 ? point.x - host.bounds.minX : host.bounds.maxX - point.x) <= 28
-    }
-    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-      guard visible, let host = gesture.view, nav?.topViewController === owner else { return false }
-      if atEdge(touch.location(in: host), in: host) { return true }
-      // Away from the edge, a player keeps its sideways drags (seeking).
-      return fullWidth && !BackSwipeExclusion.covers(touch.location(in: nil), in: host)
-    }
-    func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-      guard let pan = gesture as? UIPanGestureRecognizer, let host = pan.view,
-        let nav, let owner, nav.topViewController === owner, nav.viewControllers.count > 1,
-        !NavigationPopBlock.blocks(owner), !CardZoom.busy, !CardZoom.systemZoom(owner),
-        nav.transitionCoordinator == nil, driver == nil, nav.presentedViewController == nil,
-        owner.presentedViewController == nil else { return false }
-      let velocity = pan.velocity(in: host)
-      guard velocity.x * sign(host) > abs(velocity.y) else { return false }
-      let moved = pan.translation(in: host), now = pan.location(in: host)
-      let start = CGPoint(x: now.x - moved.x, y: now.y - moved.y)
-      // As with the system's content swipe: a sideways list or pager that can still scroll back
-      // takes the swipe; at its start, the swipe goes Back.
-      return atEdge(start, in: host) || !scrollsBack(at: start, in: host)
-    }
-    private func scrollsBack(at point: CGPoint, in host: UIView) -> Bool {
-      let rtl = sign(host) < 0
-      var view = host.hitTest(point, with: nil)
-      while let current = view, current !== host {
-        if let scroll = current as? UIScrollView, scroll.isScrollEnabled, scroll.panGestureRecognizer.isEnabled {
-          let inset = scroll.adjustedContentInset
-          let low = -inset.left, high = scroll.contentSize.width + inset.right - scroll.bounds.width
-          if high > low + 1 {
-            let x = scroll.contentOffset.x
-            if rtl ? x < high - 1 : x > low + 1 { return true }
-          }
-        }
-        view = current.superview
-      }
-      return false
-    }
-    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-      if other === nav?.interactivePopGestureRecognizer || other === nav?.piliContentPopGesture { return true }
-      guard let host = owner?.viewIfLoaded, let otherView = other.view else { return false }
-      return otherView.isDescendant(of: host)
-    }
-    @objc private func drag(_ pan: UIPanGestureRecognizer) {
-      guard let nav, let container = nav.viewIfLoaded else { return }
-      let direction = sign(container)
-      let translation = pan.translation(in: container)
-      let progress = min(1, max(0, direction * translation.x / max(1, container.bounds.width)))
-      switch pan.state {
-      case .began:
-        let transition = LeadingPopTransition()
-        driver = transition
-        let finger = pan.location(in: container)
-        transition.begin(
-          in: nav, rtl: direction < 0, touch: CGPoint(x: finger.x - translation.x, y: finger.y - translation.y)
-        ) { [self] in
-          driver = nil
-          if let owner, nav.topViewController === owner { attach() } else { detach() }
-        }
-      case .changed:
-        driver?.update(progress, translation: translation)
-      case .ended:
-        let velocity = pan.velocity(in: container), speed = velocity.x * direction
-        // A page held under the finger (一镜到底) lets go sooner than one that slides, and its
-        // progress is the fold's, on a phone's reach whatever the window's width.
-        let folded = min(1, max(0, direction * translation.x / CardZoom.dragSpan(container.bounds.width)))
-        let through = driver?.zooming == true
-          ? speed > 300 || (folded >= 0.25 && speed > -200)
-          : speed > 500 || (progress >= 0.4 && speed > -300)
-        driver?.end(finish: through, velocity: velocity)
-      case .failed, .cancelled:
-        driver?.end(finish: false, velocity: .zero)
-      default: break
-      }
-    }
-  }
-}
-
-/// Where sideways drags belong to the content (a player's seeking), a page's full-width Back
-/// swipe stands aside. A swipe from the screen's edge still goes Back, as the system's does.
-struct BackSwipeExclusion: UIViewRepresentable {
-  func makeUIView(context: Context) -> Marker { Marker() }
-  func updateUIView(_ view: Marker, context: Context) {}
-  @MainActor private static let markers = NSHashTable<Marker>.weakObjects()
-  /// `point` is in window coordinates.
-  @MainActor static func covers(_ point: CGPoint, in host: UIView) -> Bool {
-    markers.allObjects.contains { marker in
-      marker.window === host.window && !marker.isHidden && marker.isDescendant(of: host)
-        && marker.convert(marker.bounds, to: nil).contains(point)
-    }
-  }
-  final class Marker: UIView {
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      isUserInteractionEnabled = false
-      isAccessibilityElement = false
-    }
-    required init?(coder: NSCoder) { nil }
-    override func didMoveToWindow() {
-      super.didMoveToWindow()
-      if window != nil { BackSwipeExclusion.markers.add(self) } else { BackSwipeExclusion.markers.remove(self) }
-    }
-  }
-}
-extension View {
-  /// See `BackSwipeExclusion`.
-  func backSwipeExclusion() -> some View { background(BackSwipeExclusion().accessibilityHidden(true)) }
-}
-
-/// While something inside the page that closes with a sideways swipe is open (a comment thread
-/// panel in the video page), the page's back swipes stand aside: the swipe closes that, not the
-/// page, as in the official client.
-struct NavigationPopBlock: UIViewControllerRepresentable {
-  let active: Bool
-  @MainActor private static let owners = NSHashTable<UIViewController>.weakObjects()
-  @MainActor static func blocks(_ owner: UIViewController) -> Bool { owners.contains(owner) }
-  func makeUIViewController(context: Context) -> Probe { Probe() }
-  func updateUIViewController(_ probe: Probe, context: Context) {
-    probe.active = active
-    probe.apply()
-  }
-  static func dismantleUIViewController(_ probe: Probe, coordinator: ()) { probe.release() }
-
-  final class Probe: UIViewController {
-    var active = false
-    private var visible = false
-    private weak var nav: UINavigationController?
-    private weak var owner: UIViewController?
-    private var native: Bool?, content: Bool?
-    override func loadView() {
-      view = UIView()
-      view.isUserInteractionEnabled = false
-    }
-    override func viewDidAppear(_ animated: Bool) {
-      super.viewDidAppear(animated)
-      visible = true
-      apply()
-    }
-    override func viewWillDisappear(_ animated: Bool) {
-      super.viewWillDisappear(animated)
-      visible = false
-      release()
-    }
-    func apply() {
-      guard active else { release(); return }
-      guard visible, owner == nil, let nav = navigationController, let owner = nav.topViewController,
-        let host = owner.viewIfLoaded, view.isDescendant(of: host) else { return }
-      self.nav = nav
-      self.owner = owner
-      NavigationPopBlock.owners.add(owner)
-      if let g = nav.interactivePopGestureRecognizer { native = g.isEnabled; g.isEnabled = false }
-      if let g = nav.piliContentPopGesture { content = g.isEnabled; g.isEnabled = false }
-    }
-    func release() {
-      if let owner { NavigationPopBlock.owners.remove(owner) }
-      if let native { nav?.interactivePopGestureRecognizer?.isEnabled = native }
-      if let content { nav?.piliContentPopGesture?.isEnabled = content }
-      native = nil
-      content = nil
-      owner = nil
-      nav = nil
     }
   }
 }

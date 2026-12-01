@@ -16,6 +16,7 @@ struct PlaybackEntryOptions: View {
 }
 struct InteractionScaleOptions: View {
   @AppStorage(InterfaceInteraction.horizontal) private var threshold = 24.0
+  @AppStorage(BackSwipe.key) private var backWidth = BackSwipe.defaultWidth
   @AppStorage(InterfaceInteraction.displacement) private var displacement = 20.0
   @AppStorage(InterfaceInteraction.scale) private var scale = 1.0
   @State private var proposed = 1.0
@@ -34,6 +35,14 @@ struct InteractionScaleOptions: View {
         Text("缩放整个界面的元素大小，点“应用缩放”后生效。")
       }.settingAnchor("InteractionScaleOptions/界面缩放")
       Section {
+        SettingSlider(title: "边缘侧滑宽度", value: $backWidth, range: BackSwipe.widths, step: 1) { $0.formatted() + " 点" }
+          .settingAnchor("InteractionScaleOptions/边缘侧滑宽度")
+      } header: {
+        Text("返回手势")
+      } footer: {
+        Text("从屏幕任一侧边缘向内滑动以返回。全屏播放时，先退出全屏。")
+      }
+      Section {
         SettingSlider(title: "起始距离", value: $threshold, range: 0...200, step: 1) { $0.formatted() + " 点" }
           .settingAnchor("InteractionScaleOptions/起始距离")
       } header: {
@@ -51,6 +60,7 @@ struct InteractionScaleOptions: View {
         Button("恢复默认", role: .destructive) {
           withAnimation {
             threshold = 24
+            backWidth = BackSwipe.defaultWidth
             displacement = 20
             proposed = 1; scale = 1
           }

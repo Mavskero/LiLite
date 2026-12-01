@@ -390,12 +390,12 @@ struct SettingsView: View {
         Section("连接与支持") {
           NavigationLink { DeferredPage { ConnectionSettings() } } label: { Label("网络连接", systemImage: "network").labelStyle(SettingsIconLabelStyle(color: .blue)) }.settingAnchor("SettingsView/网络连接")
           NavigationLink { DeferredPage { DiagnosticView() } } label: { Label("诊断日志", systemImage: "waveform.path.ecg").labelStyle(SettingsIconLabelStyle(color: .gray)) }.settingAnchor("SettingsView/诊断日志")
-          NavigationLink { DeferredPage { VersionPanel() } } label: { Label("版本与更新", systemImage: "arrow.down.app.fill").labelStyle(SettingsIconLabelStyle(color: .blue)) }.settingAnchor("SettingsView/版本与更新")
+          NavigationLink { DeferredPage { VersionPanel() } } label: { Label("版本信息", systemImage: "info.circle").labelStyle(SettingsIconLabelStyle(color: .blue)) }.settingAnchor("SettingsView/版本信息")
         }
         Section {
           NavigationLink { DeferredPage { AboutPanel() } } label: { Label("关于与数据管理", systemImage: "info.circle.fill").labelStyle(SettingsIconLabelStyle(color: .gray)) }.settingAnchor("SettingsView/关于与数据管理")
           NavigationLink { DeferredPage { OpenSourceNotices() } } label: { Label("开源许可", systemImage: "doc.text.fill").labelStyle(SettingsIconLabelStyle(color: .gray)) }.settingAnchor("SettingsView/开源许可")
-          Link(destination: UpstreamRelease.lilite) {
+          Link(destination: LiLiteProject.source) {
             Label("项目源码", systemImage: "chevron.left.forwardslash.chevron.right").labelStyle(SettingsIconLabelStyle(color: .gray))
           }
         } header: { Text("关于") } footer: {

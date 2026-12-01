@@ -176,7 +176,7 @@ struct DiagnosticView: View {
           LabeledContent("版本",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—")
           if let commit=Bundle.main.object(forInfoDictionaryKey:"PiliNativeSourceRevision") as? String {Text(commit).font(.footnote.monospaced()).textSelection(.enabled)}
         }
-        Link("错误反馈",destination:UpstreamRelease.lilite.appendingPathComponent("issues"))
+        Link("错误反馈",destination:LiLiteProject.upstream.appendingPathComponent("issues"))
       } footer: {
         Text("日志只保存在本机，反馈问题时可以复制附上。")
       }

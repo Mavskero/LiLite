@@ -13,7 +13,7 @@ struct PlayerPreferenceValues: Codable {
     "feed.keepPrevious",
     "feed.retainedTip", "feed.featuredFirst",
     "search.defaultWord", "detail.online",
-    "dm.quietPiP", "play.preinitialize", "play.pauseWhenBackground", "updates.automatic", "player.scrollVolume", "player.keyboard", "appearance.pureBlack", "detail.dark", "theater.battery",
+    "dm.quietPiP", "play.preinitialize", "play.pauseWhenBackground", "player.scrollVolume", "player.keyboard", "appearance.pureBlack", "detail.dark", "theater.battery",
     "theater.actionBar",
     "play.reverseFirst", "detail.argue",
     "detail.expandIntro", "detail.expandWide",
@@ -27,7 +27,7 @@ struct PlayerPreferenceValues: Codable {
     "reply.edgeDismiss", "reply.composerAutoHide",
     "detail.episodeReplies",
     "search.hot", "search.picks", "search.suggest", "live.showChat",
-    "player.quickDouble", "player.slideLevels", "player.doubleSpeed", "player.relativeSeek", "player.seekCurve",
+    "player.quickDouble", "player.slideLevels", "player.doubleSpeed",
     "detail.summary", "detail.chapters", "detail.related", "detail.replies", "detail.coinLike",
     "theater.autoEnter", "theater.autoExit", "theater.swipe", "theater.reverseSwipe",
     "theater.lockButton", "theater.captureButton", "play.autoPiP", "caption.drag",
@@ -51,7 +51,8 @@ struct PlayerPreferenceValues: Codable {
     "live.paidOpacity": 0.1...1, "live.paidScale": 0.1...1,
     "live.paidWidth": 25...Double.greatestFiniteMagnitude,
     "layout.pageMotion": 0...16, "gesture.horizontalThreshold": 0...200, "list.refreshDisplacement": 10...100, "layout.interfaceScale": 0.5...2,
-    "audio.gainPercent": 100...300, "player.seekStep": 1...180, "player.slideRange": 1...600,
+    BackSwipe.key: BackSwipe.widths,
+    "audio.gainPercent": 100...300, "player.seekStep": 1...180,
     "player.holdSpeed": Double(Float.leastNonzeroMagnitude)...Double(Float.greatestFiniteMagnitude),
     "images.cacheBytes": 0...1_048_574_951_424,
     "follow.sort": 0...1, "network.retryCount": 0...8, "network.retryDelay": 0...1000,
@@ -59,6 +60,9 @@ struct PlayerPreferenceValues: Codable {
     "caption.bottom": 0...200,
     "caption.opacity": 0...1, "caption.weight": 1...9, "caption.stroke": 0...5,
   ]
+  // Old backups can still be restored. Their retired controls are ignored when applying them.
+  private static let retiredFlags: Set<String> = ["updates.automatic", "player.relativeSeek", "player.seekCurve"]
+  private static let retiredLimits: [String: ClosedRange<Double>] = ["player.slideRange": 1...600]
   var flags: [String: Bool], numbers: [String: Double]
   var quickFolder: String? = nil
   static func current(_ d: UserDefaults) -> Self {
@@ -87,8 +91,8 @@ struct PlayerPreferenceValues: Codable {
         numbers[k].map { Int(exactly: $0) != nil } ?? true
       }), numbers["live.paidMode"].map({ Int(exactly: $0) != nil }) ?? true,
       quickFolder.map({ text in Int64(text).map { $0 > 0 && String($0) == text } == true }) ?? true,
-      flags.keys.allSatisfy(Self.flags.contains),
-      numbers.allSatisfy({ Self.limits[$0.key]?.contains($0.value) == true })
+      flags.keys.allSatisfy({ Self.flags.contains($0) || Self.retiredFlags.contains($0) }),
+      numbers.allSatisfy({ (Self.limits[$0.key] ?? Self.retiredLimits[$0.key])?.contains($0.value) == true })
     else { throw ServiceError("播放偏好超出可用范围") }
   }
   func apply(_ d: UserDefaults) {
@@ -111,12 +115,9 @@ struct PlayerPreferencePanel: View {
   @AppStorage("layout.member") private var sideMember: Bool?
   @AppStorage("layout.verticalMedia") private var tall = false
   @AppStorage("player.quickDouble") private var quick = false
-  @AppStorage(PlayerSlide.seekCurveKey) private var seekCurve = true
   @AppStorage("player.slideLevels") private var slide = true
   @AppStorage("player.doubleSpeed") private var double = false
-  @AppStorage("player.relativeSeek") private var relative = false
   @AppStorage("player.seekStep") private var step = 10.0
-  @AppStorage("player.slideRange") private var travel = 90.0
   @AppStorage("player.holdSpeed") private var hold = 3.0
   @AppStorage("detail.summary") private var summary = false
   @AppStorage("detail.online") private var online = false
@@ -219,11 +220,6 @@ struct PlayerPreferencePanel: View {
             .settingAnchor("PlayerPreferencePanel/快进快退")
         }
         Toggle("上下滑动调节亮度和音量", isOn: $slide).settingAnchor("PlayerPreferencePanel/上下滑动调节亮度和音量")
-        Toggle("横滑进度随视频时长调整", isOn: $seekCurve).settingAnchor("PlayerPreferencePanel/横滑进度随视频时长调整")
-        if !seekCurve {
-          Toggle("按视频时长比例滑动", isOn: $relative).settingAnchor("PlayerPreferencePanel/按视频时长比例滑动")
-          SettingStepper(title: "横滑整屏", value: $travel, range: 1...600) { relative ? "\(Int($0))%" : "\(Int($0)) 秒" }
-        }
         Toggle("长按时使用当前倍速的两倍", isOn: $double).settingAnchor("PlayerPreferencePanel/长按时使用当前倍速的两倍")
         if !double {
           NavigationLink { DeferredPage { SpeedSettings() } } label: {
@@ -233,7 +229,7 @@ struct PlayerPreferencePanel: View {
       } header: {
         Text("手势")
       } footer: {
-        Text("“横滑整屏”是手指横向划过整个画面时跳转的距离。")
+        Text("画面内左右滑动会拖动播放进度。从画面左下向右上斜滑可进入或退出全屏。")
       }.settingAnchor("PlayerPreferencePanel/播放手势")
       Section("全屏") {
         Picker("全屏方向", selection: $orientationPref.or { TheaterOrientation.defaultMode }) {

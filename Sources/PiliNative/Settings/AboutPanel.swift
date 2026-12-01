@@ -48,16 +48,16 @@ struct AboutPanel: View {
           VersionPanel()
         } label: {
           HStack {
-            Label("版本与更新", systemImage: "arrow.down.app.fill").labelStyle(SettingsIconLabelStyle(color: .blue))
+            Label("版本信息", systemImage: "info.circle").labelStyle(SettingsIconLabelStyle(color: .blue))
             Spacer()
             Text(version).foregroundStyle(.secondary).monospacedDigit()
           }
         }
         .contextMenu { Button("复制版本号") { UIPasteboard.general.string = version } }
-        Link(destination: UpstreamRelease.lilite) {
+        Link(destination: LiLiteProject.source) {
           Label("项目源码", systemImage: "chevron.left.forwardslash.chevron.right").labelStyle(SettingsIconLabelStyle(color: .gray))
         }
-        Link(destination: UpstreamRelease.lilite.appendingPathComponent("issues")) {
+        Link(destination: LiLiteProject.upstream.appendingPathComponent("issues")) {
           Label("问题反馈", systemImage: "exclamationmark.bubble.fill").labelStyle(SettingsIconLabelStyle(color: .orange))
         }
         NavigationLink { DeferredPage { OpenSourceNotices() } } label: {

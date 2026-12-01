@@ -273,10 +273,9 @@ struct Theater: View {
       let reading: Bool = controlsFocused || voiceOver
       if !touching && !reading { visible = false }
     }
-    // A seek by sliding over the picture puts the controls away when it ends, as the official
-    // client does.
     .onChange(of: touch.horizontalSeek == nil) { _, ended in
-      if ended, visible, !voiceOver, panel == nil { visible = false }
+      if ended { wake() }
+      else if showsControls, !system { visible = true }
     }
     .modifier(lockFollowing)
   }

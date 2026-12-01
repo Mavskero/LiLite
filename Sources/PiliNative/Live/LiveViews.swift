@@ -768,12 +768,11 @@ struct LivePlayer: View {
     }.onChange(of:allowLock){ _,on in if !on {locked=false} }
       .onChange(of:enlarged){ _,on in if !on{locked=false} }
       .modifier(PlaybackEdgeInsets(fullscreen: enlarged))
-      // The hidden bar takes the system's back swipes with it: the room brings its own, across
-      // the whole page (a live picture has no seeking to keep sideways drags for). Fullscreen
-      // leaves by its own controls, never by a swipe that drops the room.
       .background {
-        LeadingEdgeNavigation(fullWidth: !enlarged).frame(width: 0, height: 0)
-        NavigationPopBlock(active: enlarged).frame(width: 0, height: 0)
+        PageEdgeAction(active: enlarged, fullscreen: true) {
+          locked = false
+          expand()
+        }.frame(width: 0, height: 0)
       }
       .toolbar(enlarged ? .hidden : .automatic, for: .tabBar)
       // The bar sits on the room's dark backdrop.

@@ -39,15 +39,23 @@ struct PiliNavigationStack<Content: View>: View {
 
 struct MotionProbe: UIViewControllerRepresentable {
   @AppStorage(PageMotion.key) private var setting = PageMotion.native.rawValue
+  var attached: (UINavigationController) -> Void = { _ in }
   func makeUIViewController(context: Context) -> Probe { Probe() }
-  func updateUIViewController(_ c: Probe, context: Context) { _ = setting; c.attach() }
+  func updateUIViewController(_ c: Probe, context: Context) {
+    _ = setting
+    c.attached = attached
+    c.attach()
+  }
   final class Probe: UIViewController {
+    var attached: (UINavigationController) -> Void = { _ in }
     override func loadView() { view = UIView(); view.isUserInteractionEnabled = false }
     override func didMove(toParent parent: UIViewController?) { super.didMove(toParent: parent); attach() }
     override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); attach() }
     func attach() {
       guard isViewLoaded, view.window != nil, let nav = navigationController else { return }
       MotionHook.install(nav)
+      NavigationEdgeBack.install(on: nav)
+      if let top = nav.topViewController?.viewIfLoaded, view.isDescendant(of: top) { attached(nav) }
       CardZoom.watch(view.window)
       if let debugAnimationSpeed { view.window?.layer.speed = debugAnimationSpeed }
     }

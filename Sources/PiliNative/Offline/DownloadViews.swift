@@ -232,6 +232,7 @@ struct OfflinePlayer: View {
         }
       }
       .modifier(PlaybackEdgeInsets(fullscreen: true))
+      .background { PageEdgeAction(fullscreen: true) { dismiss() }.frame(width: 0, height: 0) }
       .navigationTitle(video.part.isEmpty ? video.title : video.part).navigationBarTitleDisplayMode(
         .inline
       )

@@ -40,13 +40,13 @@ private struct GestureCanvas:View{
   @Environment(\.viewportTouch) private var viewportTouch
   @AppStorage("theater.swipe") private var screenSwipe = true
   @AppStorage("theater.reverseSwipe") private var reverseSwipe = false
+  @GestureState private var dragging = false
   @State private var axis: PlayerSlide.Axis?
   @State private var switchedScreen = false
   @State private var burst = 0.0
   @State private var burstEnd: Task<Void,Never>?
   @State private var boostedItem: AnyObject?
   @State private var start: Double?
-  @State private var feedback: String?
   /// Volume / brightness while sliding: shown as the original's centred icon pill.
   @State private var level: (symbol: String, percent: Int)?
   @State private var scrub: Double?
@@ -56,19 +56,15 @@ private struct GestureCanvas:View{
   @State private var detents = SlideDetents()
   /// Off by default: the official client's double tap pauses or resumes anywhere on the picture.
   @AppStorage("player.quickDouble") private var quick = false
-  @AppStorage(PlayerSlide.seekCurveKey) private var seekCurve = true
   @AppStorage("player.slideLevels") private var slide = true
   @AppStorage("player.doubleSpeed") private var doubleSpeed = false
-  @AppStorage("player.relativeSeek") private var relative = false
   @AppStorage("player.seekStep") private var step = 10.0
-  @AppStorage("player.slideRange") private var range = 90.0
   @AppStorage("player.holdSpeed") private var hold = 3.0
   @State private var boost = false
   @State private var boostRate: Float?
   /// The double-tap jump just made, kept on screen a moment after it lands.
   @State private var echo: (time: Double, delta: Double)?
   @State private var echoEnd: Task<Void, Never>?
-  @State private var clear: Task<Void, Never>?
   /// Hides the level shown for the volume buttons.
   @State private var levelFade: Task<Void, Never>?
   var body: some View {
@@ -112,23 +108,20 @@ private struct GestureCanvas:View{
             onPressingChanged: { down in
               if !down && boost {
                 endBoost()
-                hint(nil)
               }
             }
           )
           .simultaneousGesture(
-            DragGesture(minimumDistance: 1).onChanged { v in
+            DragGesture(minimumDistance: 1).updating($dragging) { _, active, _ in active = true }.onChanged { v in
               guard model.ready else { return }
               guard viewportTouch?.acceptsPan != false else {
-                start = nil; axis = nil
-                scrub = nil
-                feedback = nil
+                finishSlide()
                 return
               }
               // Holding for double speed owns the touch until the finger lifts: moving it while
               // held never turns into a seek, as in the official client.
               if boost {
-                if start != nil || axis != nil { start = nil; axis = nil; scrub = nil; levelTracker = nil; level = nil }
+                if axis != nil { finishSlide() }
                 return
               }
               let dx = v.translation.width, dy = v.translation.height
@@ -136,12 +129,13 @@ private struct GestureCanvas:View{
                 // A resting finger trembles a few points: the direction is only read once it has
                 // really moved.
                 guard hypot(dx, dy) >= PlayerSlide.decisionDistance else { return }
-                axis = PlayerSlide.axis(dx: dx, dy: dy, x: v.startLocation.x, width: g.size.width, levels: slide, screen: screenSwipe)
+                axis = PlayerSlide.axis(v.translation, from: v.startLocation, size: g.size,
+                  levels: slide, screen: screenSwipe, diagonal: enterTheater != nil)
               }
               guard let axis else { return }
               if start == nil {
                 switchedScreen = false
-                start = model.seconds; clear?.cancel(); levelFade?.cancel()
+                start = model.seconds; levelFade?.cancel()
                 switch axis {
                 case .brightness: levelTracker = .init(start: WindowMetrics.brightness, brightness: true)
                 // The device's volume, as the official client's slide sets it.
@@ -151,21 +145,18 @@ private struct GestureCanvas:View{
               }
               switch axis {
               case .seek:
-                if PlayerSlide.cancelsSeek(v.location, size: g.size) {
-                  scrub = nil; feedback = "松开手指，取消进退"
-                } else {
-                  let t = target(dx, width: g.size.width)
-                  scrub = t; feedback = nil
-                  if model.duration > 0 {
-                    detents.move(t / model.duration, origin: (start ?? t) / model.duration)
-                  }
+                let t = target(dx, width: g.size.width)
+                scrub = t
+                if model.duration > 0 {
+                  detents.move(t / model.duration, origin: (start ?? t) / model.duration)
                 }
               case .fullscreen:
-                scrub = nil; feedback = nil
                 if !switchedScreen, FullscreenMode.swipe(fullscreen: fullscreen, reverse: reverseSwipe,
                   x: v.startLocation.x, width: g.size.width, dx: dx, dy: dy) {
                   switchedScreen = true; TouchFeedback.light(); enterTheater?()
                 }
+              case .diagonalFullscreen:
+                break
               case .brightness:
                 guard let n = levelTracker?.level(-dy / max(1, g.size.height)) else { break }
                 WindowMetrics.brightness = n
@@ -178,21 +169,16 @@ private struct GestureCanvas:View{
                 detents.move(set)
               }
             }.onEnded { v in
-              guard viewportTouch?.acceptsPan != false else {
-                start = nil; axis = nil
-                scrub = nil
-                hint(nil)
-                return
-              }
-              if start != nil, axis == .seek, !PlayerSlide.cancelsSeek(v.location, size: g.size) {
+              defer { finishSlide() }
+              guard model.ready, viewportTouch?.acceptsPan != false else { return }
+              if start != nil, axis == .seek {
                 TouchFeedback.light()
                 model.seek(target(v.translation.width, width: g.size.width))
+              } else if axis == .diagonalFullscreen,
+                PlayerSlide.completesFullscreenDiagonal(v.translation, from: v.startLocation, size: g.size) {
+                TouchFeedback.light()
+                enterTheater?()
               }
-              start = nil; axis = nil; levelTracker = nil
-              scrub = nil
-              level = nil
-              detents.finish()
-              hint(nil)
             })
         if burst != 0 {
           // More taps on the same half keep adding to the jump.
@@ -219,10 +205,6 @@ private struct GestureCanvas:View{
             PlayerLevelHUD(symbol: level.symbol, percent: level.percent)
           } else if let boostRate {
             PlayerRateHUD(rate: boostRate)
-          } else if let feedback {
-            PlayerHUDCapsule {
-              Text(feedback).font(.system(size: 14, weight: .medium))
-            }
           }
           Spacer(minLength: 0)
         }
@@ -233,9 +215,9 @@ private struct GestureCanvas:View{
         .animation(.easeOut(duration: 0.18), value: scrub == nil)
         .animation(.easeOut(duration: 0.18), value: level == nil)
         .animation(.easeOut(duration: 0.18), value: boostRate)
-        .animation(.easeOut(duration: 0.18), value: feedback)
       }
     }.accessibilityHidden(true).onChange(of: scrub) { _, t in viewportTouch?.horizontalSeek = t }
+      .onChange(of: dragging) { _, active in if !active, axis != nil { finishSlide() } }
       .onChange(of:scene){_,state in if state != .active{cancel()}}
       .onReceive(model.player.itemPublisher.dropFirst()){_ in cancel()}
       // The volume buttons, while the player keeps the system's HUD away: its own level, briefly.
@@ -251,7 +233,17 @@ private struct GestureCanvas:View{
       .background { SystemVolumeAnchor().frame(width: 0, height: 0) }
       .onDisappear{cancel()}
   }
-  private func cancel(){detents.finish();level=nil;levelFade?.cancel();viewportTouch?.horizontalSeek=nil;clear?.cancel();burstEnd?.cancel();echoEnd?.cancel();echo=nil;burst=0;start=nil;axis=nil;scrub=nil;feedback=nil;endBoost()}
+  private func finishSlide() {
+    start = nil; axis = nil; levelTracker = nil; scrub = nil; level = nil
+    detents.finish()
+  }
+  private func cancel() {
+    finishSlide()
+    viewportTouch?.horizontalSeek = nil
+    levelFade?.cancel(); burstEnd?.cancel(); echoEnd?.cancel()
+    echo = nil; burst = 0
+    endBoost()
+  }
   private func accumulate(_ delta: Double) {
     guard let item = model.player.playbackItem, model.ready, delta.isFinite, delta != 0 else { return }
     burstEnd?.cancel()
@@ -279,18 +271,6 @@ private struct GestureCanvas:View{
     boostedItem = nil
   }
   private func target(_ dx: Double, width: Double) -> Double {
-    let span = seekCurve ? PlayerSlide.seekSpan(duration: model.duration)
-      : relative ? model.duration * range / 100 : range
-    return min(model.duration, max(0, (start ?? model.seconds) + dx / max(1, width) * span))
-  }
-  private func hint(_ text: String?) {
-    clear?.cancel()
-    feedback = text
-    if text != nil {
-      clear = Task {
-        try? await Task.sleep(nanoseconds: 800_000_000)
-        if !Task.isCancelled { feedback = nil }
-      }
-    }
+    PlayerSlide.scrubTime(from: start ?? model.seconds, travel: dx, width: width, duration: model.duration)
   }
 }

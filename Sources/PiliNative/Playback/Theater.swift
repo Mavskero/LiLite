@@ -256,6 +256,9 @@ struct TheaterSheet: View {
       }
     }
     .ignoresSafeArea()
+    .background {
+      PageEdgeAction(active: !closing, fullscreen: true) { close() }.frame(width: 0, height: 0)
+    }
     .presentationBackground(.clear)
     .statusBarHidden(true)
     .persistentSystemOverlays(.hidden)

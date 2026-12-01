@@ -223,11 +223,12 @@ struct PlaybackPanels<Surface: View, Info: View, Replies: View>: View {
     .onPreferenceChange(PlayerControlsVisibleKey.self) { [chrome] shown in
       if chrome.shown != shown { chrome.shown = shown }
     }
-    // A comment thread open under the player takes the sideways swipe: it closes the thread, not
-    // the video page.
-    // A thread panel or the side picture preview closes with the swipe that would go Back: the
-    // page stays (and keeps playing) under it.
-    .background { NavigationPopBlock(active: !replyPanels.isEmpty || gallery != nil).frame(width: 0, height: 0) }
+    .background {
+      PageEdgeAction(active: gallery != nil || !replyPanels.isEmpty) {
+        if gallery != nil { gallery = nil }
+        else if !replyPanels.isEmpty { replyPanels.removeLast() }
+      }.frame(width: 0, height: 0)
+    }
     .onAppear { onScreen = true }
     .onDisappear { onScreen = false }
     .onChange(of: key) { _, _ in
@@ -313,7 +314,6 @@ struct PlaybackPanels<Surface: View, Info: View, Replies: View>: View {
       .recordsInlinePlayerFrame(model.engine)
       .overlay(alignment: .topLeading) { headerButtons }
       .opacity(inlinePlayerCovered ? 0 : 1).background(.black)
-      .backSwipeExclusion()
       // The cover of the card that opened the page lands here (一镜到底).
       .cardZoomHero()
   }

@@ -4,7 +4,7 @@
 
 # 轻哩 LiLite · 哔哩哔哩第三方 iOS 客户端
 
-[下载 iOS IPA](https://github.com/liuliuya2333/LiLite/releases/latest) · [安装方法](#安装) · [TestFlight 与常见问题](#常见问题)
+[构建个人版](#构建) · [安装方法](#安装) · [上游发布](https://github.com/liuliuya2333/LiLite/releases/latest)
 
 <p align="center">
   <img alt="iOS 17+" src="https://img.shields.io/badge/iOS-17%2B-3F8DF5?style=flat-square&logo=apple&logoColor=white">
@@ -16,6 +16,12 @@
 ---
 
 ## 简介
+
+本仓库是轻哩的个人版，基于上游公开源码 1.0.26。
+
+- 从屏幕任一侧边缘向内滑动返回。全屏播放时先退出全屏。可在「设置 → 界面与手势 → 边缘侧滑宽度」调整触发范围。
+- 画面内左右拖动播放进度。从画面左下向右上斜滑切换全屏。
+- 应用内已关闭上游版本检查。
 
 轻哩是给 **iPhone 和 iPad** 用的 B 站第三方客户端，以 SwiftUI 和 UIKit 编写。支持 iOS / iPadOS 17+，在 iOS 26 上使用系统的 **Liquid Glass（液态玻璃）**，保留原生导航手势、画中画和辅助功能。播放可在 mpv 和 AVPlayer 之间切换。
 
@@ -46,7 +52,7 @@ LiLite is a native third-party Bilibili client for iOS and iPadOS, built with Sw
 
 ## 安装
 
-在 [Releases](https://github.com/liuliuya2333/LiLite/releases/latest) 下载最新的未签名 IPA（`LiLite-版本号-unsigned.ipa`），再用以下任一工具签名安装：
+在仓库根目录运行 `./build.sh --release-personal`，生成个人版未签名 IPA `dist/PiliNative-personal-unsigned.ipa`。可以用以下工具签名安装。
 
 | 工具 | 说明 |
 |---|---|
@@ -56,8 +62,6 @@ LiLite is a native third-party Bilibili client for iOS and iPadOS, built with Sw
 
 - 支持 iOS 17+。
 - 个人签名未获组播权限时，DLNA 投屏可用 Bonjour 和指定 IP 发现设备。
-- AltStore Classic 和 SideStore 可以添加[轻哩订阅源](https://github.com/liuliuya2333/LiLite/releases/latest/download/LiLite-source.json)，在侧载工具里检查更新。
-- 在「设置 → 版本与更新」打开「提醒新版本」，有新的 Release 时会收到提示。
 
 ## 常见问题
 
@@ -86,7 +90,7 @@ LiLite is a native third-party Bilibili client for iOS and iPadOS, built with Sw
 
 在 macOS 上用 Xcode 原生构建：
 
-- Xcode 27 与 iPhoneOS SDK
+- Xcode 27.1 或更新版本及匹配的 iPhoneOS SDK
 - 用于编译 FFmpeg、libass、mpv 的 Meson、Ninja 和 pkg-config（需在 `PATH` 或 `~/.local/bin` 中），libplacebo 还需要 Python 的 jinja2
 
 在仓库根目录运行：
