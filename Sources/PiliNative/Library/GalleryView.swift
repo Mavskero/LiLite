@@ -377,9 +377,14 @@ private struct GalleryPage: View {
   @State private var still = false
   @State private var issue: String?
   @State private var retry = 0
-  private struct Key: Hashable {
-    let photo: GalleryPicture, active: Bool, live: Bool, still: Bool, quality: Int, minimum: Int,
-      retry: Int
+  /// The picture itself: it does not depend on which page is in front, so turning pages never
+  /// throws away a loaded neighbour (that blanked both pages mid-turn and made it a hard cut).
+  private struct PictureKey: Hashable {
+    let photo: GalleryPicture, quality: Int, minimum: Int, retry: Int
+  }
+  /// The live photo's movie plays on the page in front only.
+  private struct MotionKey: Hashable {
+    let photo: GalleryPicture, active: Bool, live: Bool, still: Bool, loaded: Bool, retry: Int
   }
   /// The largest copy of the list's thumbnail already in memory.
   private func thumbnail() -> UIImage? {
@@ -396,12 +401,12 @@ private struct GalleryPage: View {
           VideoPlayer(player: movie)
         } else if let file {
           GalleryZoom(file: file, paging: edges, active: active, tapped: tapped)
-        } else if issue == nil && active {
+        } else if issue == nil {
           // The picture as the list already shows it, while the full one loads (as the original
-          // does), rather than a blank page.
+          // does), rather than a blank page; on the pages beside too, so a turn slides onto it.
           ZStack {
             if let thumb = thumbnail() { Image(uiImage: thumb).resizable().scaledToFit() }
-            ProgressView().tint(tapped == nil ? nil : .white)
+            if active { ProgressView().tint(tapped == nil ? nil : .white) }
           }
         }
       }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -421,12 +426,7 @@ private struct GalleryPage: View {
         }.padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous)).frame(
           maxWidth: .infinity, maxHeight: .infinity)
       }
-    }.task(
-      id: Key(
-        photo: photo, active: active, live: live, still: still, quality: quality, minimum: minimum,
-        retry: retry)
-    ) {
-      stop()
+    }.task(id: PictureKey(photo: photo, quality: quality, minimum: minimum, retry: retry)) {
       file = nil
       issue = nil
       do {
@@ -438,16 +438,19 @@ private struct GalleryPage: View {
         }
         try Task.checkCancellation()
         file = image
-        if active && live && !still, let raw = photo.motion {
-          let url = try await assets.local(raw, movie: true)
-          try Task.checkCancellation()
-          let p = AVQueuePlayer()
-          p.isMuted = true
-          let l = AVPlayerLooper(player: p, templateItem: AVPlayerItem(url: url))
-          loop = l
-          movie = p
-          p.play()
-        }
+      } catch { if !Task.isCancelled { issue = error.localizedDescription } }
+    }.task(id: MotionKey(photo: photo, active: active, live: live, still: still, loaded: file != nil, retry: retry)) {
+      stop()
+      guard active, live, !still, file != nil, let raw = photo.motion else { return }
+      do {
+        let url = try await assets.local(raw, movie: true)
+        try Task.checkCancellation()
+        let p = AVQueuePlayer()
+        p.isMuted = true
+        let l = AVPlayerLooper(player: p, templateItem: AVPlayerItem(url: url))
+        loop = l
+        movie = p
+        p.play()
       } catch { if !Task.isCancelled { issue = error.localizedDescription } }
     }.onDisappear { stop() }
   }
@@ -466,6 +469,7 @@ struct GallerySettings: View {
   @AppStorage("images.sidePreview") private var side = false
   @AppStorage("images.silentSave") private var silent = false
   @AppStorage("images.longMenu") private var menu = false
+  @AppStorage(PagerDistance.key) private var pageDistance = PagerDistance.standard
   var body: some View {
     Form {
       Toggle("预览实况照片", isOn: $live).settingAnchor("GallerySettings/预览实况照片")
@@ -473,6 +477,12 @@ struct GallerySettings: View {
       Toggle("长按缩略图显示菜单", isOn: $menu).settingAnchor("GallerySettings/长按缩略图显示菜单")
       SettingStepper(title: "缩略图质量", value: $quality.asDouble, range: 1...100) { "\(Int($0))%" }.settingAnchor("GallerySettings/缩略图质量")
       SettingStepper(title: "大图质量", value: $preview.asDouble, range: 1...100) { "\(Int($0))%" }.settingAnchor("GallerySettings/大图质量")
+      Section {
+        SettingSlider(title: "翻页距离", value: $pageDistance, range: PagerDistance.range, step: 0.05)
+          .settingAnchor("GallerySettings/翻页距离")
+      } footer: {
+        Text("查看多张图片时，拖动超过画面宽度的这一比例才翻到下一张；快速轻扫时更短的距离也会翻页。")
+      }
       Toggle("保存时隐藏进度提示", isOn: $silent).settingAnchor("GallerySettings/保存时隐藏进度提示")
       NavigationLink("图片保存位置") { DeferredPage { PictureLocationSettings() } }.settingAnchor("GallerySettings/图片保存位置")
     }.navigationTitle("图片与实况照片")

@@ -9,13 +9,19 @@ struct ThresholdPager<Page: View>: View {
   var allows: (CGFloat) -> Bool = { _ in true }
   @ViewBuilder let content: (Int) -> Page
   @AppStorage(InterfaceInteraction.horizontal) private var threshold = 24.0
+  @AppStorage(PagerDistance.key) private var distance = PagerDistance.standard
   @Environment(\.accessibilityReduceMotion) private var reduced
   @State private var accepted: Bool?
   @State private var offset: CGFloat = 0
   @GestureState private var touched = false
-  private func move(_ delta: Int) {
+  /// Settles on `page + delta`, carrying on from where the finger left the pages and at its
+  /// speed, so a turn glides into place instead of jumping there.
+  private func move(_ delta: Int, width: CGFloat = 0, speed: CGFloat = 0) {
     let target = min(max(0, page + delta), max(0, count - 1))
-    withAnimation(reduced ? nil : .easeOut(duration: 0.2)) {
+    // How far the pages still travel, and the finger's speed as a share of that per second.
+    let travel = CGFloat(page - target) * width - offset
+    let velocity = abs(travel) > 1 ? min(12, max(0, speed / travel)) : 0
+    withAnimation(reduced ? nil : .interpolatingSpring(duration: 0.42, bounce: 0.04, initialVelocity: velocity)) {
       page = target
       offset = 0
     }
@@ -56,11 +62,14 @@ struct ThresholdPager<Page: View>: View {
               }
             }.onEnded { v in
               let x = v.translation.width
+              let share = PagerDistance.clamped(distance)
+              // 图片翻页距离: how far to drag; a flick needs to be heading half as far again.
               let enough =
-                abs(x) >= min(120, w * 0.27)
+                abs(x) >= w * share
                 || (x * v.predictedEndTranslation.width > 0
-                  && abs(v.predictedEndTranslation.width) >= w * 0.37)
-              if accepted == true && enough && allows(x) { move(x < 0 ? 1 : -1) } else { move(0) }
+                  && abs(v.predictedEndTranslation.width) >= w * min(0.9, share * 1.5))
+              let delta = accepted == true && enough && allows(x) ? (x < 0 ? 1 : -1) : 0
+              move(delta, width: w, speed: v.velocity.width)
             }
         )
         .onChange(of: touched) { _, down in
@@ -101,6 +110,16 @@ struct ThresholdPager<Page: View>: View {
     }
   }
 }
+/// 图片与实况照片 → 翻页距离: the share of the page's width a drag must cover to turn it.
+enum PagerDistance {
+  static let key = "images.pageDistance"
+  static let standard = 0.25
+  static let range: ClosedRange<Double> = 0.1...0.5
+  static func clamped(_ v: Double) -> CGFloat {
+    CGFloat(v.isFinite ? min(range.upperBound, max(range.lowerBound, v)) : standard)
+  }
+}
+
 @MainActor final class GalleryPagingEdges: ObservableObject {
   weak var scroll: UIScrollView?
   func allows(_ dx: CGFloat) -> Bool {

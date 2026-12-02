@@ -69,6 +69,10 @@ struct HomeChannelTopAction: Equatable {
   /// 首页横滑切换栏目: moves to the column `step` places away in the user's order. False when
   /// there is none that way (the swipe is then left to anything else under the finger).
   @ObservationIgnored var step: ((Int, Bool) -> Bool)?
+  /// 返回键切至首个栏目: the column Back leads to from the other columns' root pages, as
+  /// Android's Back does; nil when Back should leave them alone.
+  var homeTab: MainTab?
+  @ObservationIgnored var goHome: (() -> Void)?
   private final class WeakView {
     weak var value: UIView?
     init(_ view: UIView) { value = view }
@@ -150,6 +154,11 @@ private struct TabRootMarker: ViewModifier {
           chrome.drag(tab, delta: delta, top: top, scroll: scroll)
         }, ended: { velocity in chrome.release(tab, velocity: velocity) })
         .allowsHitTesting(false)
+        // From 动态, 我的 (any column but the first) the edge swipe goes to the first column. Inside
+        // the root page, so a page pushed above it still goes back to it first.
+        PageEdgeAction(active: chrome.homeTab != nil && chrome.homeTab != tab) {
+          if chrome.active == tab { chrome.goHome?() }
+        }.frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
         if swipeColumns && tab != .search {
           MainColumnSwipe { step, commit in chrome.active == tab && (chrome.step?(step, commit) ?? false) }
             .allowsHitTesting(false).accessibilityHidden(true)
@@ -262,6 +271,15 @@ struct MainNavShell: View {
           TabCrossfade.run { selection.wrappedValue = tabs[i + step] }
         }
         return true
+      }
+    }
+    .onChange(of: layout.directBack ? [] : contentTabs, initial: true) { _, tabs in
+      let selection = $active
+      chrome.homeTab = tabs.first
+      chrome.goHome = {
+        guard let first = tabs.first, selection.wrappedValue != first else { return }
+        TouchFeedback.light()
+        TabCrossfade.run { selection.wrappedValue = first }
       }
     }
     .onChange(of: active, initial: true) { _, value in

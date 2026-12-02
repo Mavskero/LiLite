@@ -79,6 +79,7 @@ GallerySettings/图片保存位置
 GallerySettings/大图质量
 GallerySettings/横屏时在面板中查看
 GallerySettings/缩略图质量
+GallerySettings/翻页距离
 GallerySettings/长按缩略图显示菜单
 GallerySettings/预览实况照片
 InteractionScaleOptions/下拉刷新

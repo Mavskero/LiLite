@@ -33,6 +33,7 @@ GallerySettings/保存时隐藏进度提示	silentDownImg 不显示下载 Loadin
 GallerySettings/大图质量	previewQuality	images.previewQuality	100
 GallerySettings/横屏时在面板中查看	horizontalPreview 横屏在侧栏打开图片预览	images.sidePreview	false
 GallerySettings/缩略图质量	defaultPicQa	images.quality	10
+GallerySettings/翻页距离	翻页 切换图片 滑动距离 多图 下一张	images.pageDistance	0.25
 GallerySettings/长按缩略图显示菜单	enableImgMenu 长按/右键显示图片菜单	images.longMenu	false
 GallerySettings/预览实况照片	enableLivePhoto 开启则以视频形式预览 Live Photo，否则预览静态图片 预览 Live Photo	images.live	true
 InteractionScaleOptions/指示器高度	refreshDisplacement 刷新指示器高度 当前指示器高度:  , 刷新滑动距离	list.refreshDisplacement	20.0
