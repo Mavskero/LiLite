@@ -9,6 +9,36 @@ enum SubtitleFileFormat: String, CaseIterable, Identifiable, Sendable {
 }
 struct SubtitleDocument: Sendable {
   struct File: Codable { let body: [SubtitleCue] }
+  /// The service's JSON, read leniently: AI tracks carry cues with no length, numbers as text or
+  /// no content, and one such cue rejected the whole track before.
+  private struct LooseFile: Decodable {
+    struct Row: Decodable {
+      let from: Double?, to: Double?, content: String?
+      enum CodingKeys: String, CodingKey { case from, to, content }
+      init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        func number(_ k: CodingKeys) -> Double? {
+          (try? c.decode(Double.self, forKey: k)) ?? (try? c.decode(String.self, forKey: k)).flatMap(Double.init)
+        }
+        from = number(.from)
+        to = number(.to)
+        content = try? c.decode(String.self, forKey: .content)
+      }
+    }
+    let body: [Row]
+    enum CodingKeys: String, CodingKey { case body }
+    init(from d: Decoder) throws {
+      let c = try d.container(keyedBy: CodingKeys.self)
+      body = (try? c.decode([Row].self, forKey: .body)) ?? []
+    }
+    var cues: [SubtitleCue] {
+      body.compactMap { r in
+        guard let a = r.from, let b = r.to, let text = r.content, a.isFinite, b.isFinite else { return nil }
+        // A zero-length cue still names a line; give it a moment on screen.
+        return SubtitleCue(from: max(0, a), to: b > a ? b : a + 0.5, content: text)
+      }
+    }
+  }
   static let maxBytes = 8 * 1024 * 1024, maxRows = 50000
   let cues: [SubtitleCue], originalJSON: Data?, assPayload: Data?
   init(cues: [SubtitleCue], originalJSON: Data? = nil, assPayload: Data? = nil) throws {
@@ -16,9 +46,10 @@ struct SubtitleDocument: Sendable {
     var checked = [(index: Int, cue: SubtitleCue)]()
     checked.reserveCapacity(cues.count)
     for (i, v) in cues.enumerated() {
+      // One bad cue drops itself, not the track around it.
       guard v.from.isFinite, v.to.isFinite, v.from >= 0, v.to > v.from, v.to <= 31_536_000,
         v.content.utf8.count <= 64 * 1024
-      else { throw ServiceError("字幕时间或内容无效") }
+      else { continue }
       if !v.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         checked.append((i, v))
       }
@@ -34,8 +65,11 @@ struct SubtitleDocument: Sendable {
   init(_ data: Data, format: SubtitleFileFormat) throws {
     guard !data.isEmpty, data.count <= Self.maxBytes else { throw ServiceError("字幕文件为空或超过 8 MB") }
     if format == .json || format == .bcc {
-      let f = try JSONDecoder().decode(File.self, from: data)
-      try self.init(cues: f.body, originalJSON: data)
+      let start = data.starts(with: [0xef, 0xbb, 0xbf]) ? data.dropFirst(3) : data[...]
+      guard let f = try? JSONDecoder().decode(LooseFile.self, from: Data(start)) else {
+        throw ServiceError("字幕文件格式无效")
+      }
+      try self.init(cues: f.cues, originalJSON: data)
       return
     }
     let text: String?

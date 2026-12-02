@@ -91,8 +91,6 @@ struct GalleryLink<Label: View>: View {
   @Environment(\.presentGalleryRail) private var rail
   @AppStorage("images.sidePreview") private var side = false
   @AppStorage("images.longMenu") private var menu = false
-  @StateObject private var owner = GalleryOwner()
-  @State private var sheet = false
   @State private var viewer = false
   @Namespace private var zoom
   init(_ photos: [GalleryPicture], index: Int, @ViewBuilder label: () -> Label) {
@@ -123,19 +121,32 @@ struct GalleryLink<Label: View>: View {
         }
       }
     }
-    Group {
-      if menu && photos.indices.contains(index) {
-        content.contextMenu {
-          Button("查看图片") {
-            if side, let rail { rail(.init(photos: photos, index: index)) } else { sheet = true }
-          }
-          Button("复制图片地址") { UIPasteboard.general.url = photos[index].url }
-          GalleryActions(photos: photos, index: index, owner: owner).disabled(owner.busy)
-        }.modifier(GalleryFeedback(owner: owner))
-      } else {
-        content
+    if menu && photos.indices.contains(index) {
+      GalleryMenu(photos: photos, index: index, rail: side ? rail : nil) { content }
+    } else {
+      // Without the long-press menu a thumbnail needs no owner, sheet or feedback of its own:
+      // those were set up for every picture of every card as a feed scrolled.
+      content
+    }
+  }
+}
+/// The long-press menu of a thumbnail (设置 › 图片长按菜单) with what it presents.
+private struct GalleryMenu<Content: View>: View {
+  let photos: [GalleryPicture], index: Int
+  let rail: StableAction<GalleryRailRequest>?
+  @ViewBuilder let content: () -> Content
+  @StateObject private var owner = GalleryOwner()
+  @State private var sheet = false
+  var body: some View {
+    content().contextMenu {
+      Button("查看图片") {
+        if let rail { rail(.init(photos: photos, index: index)) } else { sheet = true }
       }
-    }.piliSheet(isPresented: $sheet) {
+      Button("复制图片地址") { UIPasteboard.general.url = photos[index].url }
+      GalleryActions(photos: photos, index: index, owner: owner).disabled(owner.busy)
+    }
+    .modifier(GalleryFeedback(owner: owner))
+    .piliSheet(isPresented: $sheet) {
       PiliNavigationStack {
         NativeGallery(photos, index: index).toolbar { Button("关闭") { sheet = false } }
       }.presentationDetents([.medium, .large])
@@ -252,6 +263,8 @@ struct GalleryViewer: View {
     .foregroundStyle(.white)
     .environment(\.colorScheme, .dark)
     .statusBarHidden()
+    // Either edge closes the viewer from any picture, zooming back into its thumbnail.
+    .background { PageEdgeAction(fullscreen: true, action: close).frame(width: 0, height: 0) }
     .modifier(GalleryFeedback(owner: owner))
   }
 }

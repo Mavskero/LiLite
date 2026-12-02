@@ -47,7 +47,7 @@ struct ReplyRichText: View {
   }
   init(
     nodes: [RichNode], maxLines: Int = 0, permitsPreview: Bool = true, dynamicID: String = "0",
-    textStyle: UIFont.TextStyle = .body
+    textStyle: UIFont.TextStyle = .body, expandable: Bool = true
   ) {
     origin = InlineDocument(nodes: nodes)
     reply = nil
@@ -55,6 +55,7 @@ struct ReplyRichText: View {
     self.permitsPreview = permitsPreview
     self.dynamicID = dynamicID
     self.textStyle = textStyle
+    self.expandable = expandable
   }
   @AppStorage("emote.preview") private var preview = false
   @State private var expanded = false

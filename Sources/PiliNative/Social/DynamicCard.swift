@@ -120,11 +120,9 @@ struct DynamicCard: View {
   @AppStorage("social.interaction") private var showInteraction = true
   @AppStorage(RecommendationRules.key) private var localRules = Data()
   @State private var hidden = false
-  @State private var editing = false
-  @State private var visibility: VisibilityRequest?
-  @State private var ownerSettings = false
-  @State private var reporting = false
-  @State private var poster = false
+  /// One sheet host per card for every panel its menu opens: five separate hosts in each card
+  /// were built as every card scrolled in.
+  @State private var panel: CardPanel?
   @State private var removing = false
   @State private var busy = false
   @State private var issue: String?
@@ -173,36 +171,7 @@ struct DynamicCard: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .buttonStyle(.plain)
     .onChange(of: accounts.state.active) { _, _ in issue = nil }
-    .piliSheet(item: $visibility) { VisibilityPanel(request: $0) }
-    .piliSheet(isPresented: $editing) {
-      if let uid = accounts.state.active, uid == entry.authorID.map(String.init) {
-        DynamicEditView(id: entry.id, uid: uid, changed: changed)
-      }
-    }
-    .piliSheet(isPresented: $ownerSettings) {
-      if let uid = accounts.state.active, uid == entry.authorID.map(String.init) {
-        PiliNavigationStack {
-          MomentOwnerSettings(entry: entry, uid: uid, changed: changed)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { ownerSettings = false } } }
-        }
-      }
-    }
-    .piliSheet(isPresented: $reporting) {
-      if let uid = accounts.state.active, let mid = entry.authorID {
-        PiliNavigationStack {
-          CommunityReport(target: .moment(id: entry.id, author: mid), uid: uid) { hidden = true }
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { reporting = false } } }
-        }
-      }
-    }
-    .piliSheet(isPresented: $poster) {
-      if let url = shareURL {
-        PiliNavigationStack {
-          SharePoster(content: .moment(entry, link: url))
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { poster = false } } }
-        }
-      }
-    }
+    .piliSheet(item: $panel) { panelView($0) }
     .confirmationDialog("删除这条动态？", isPresented: $removing, titleVisibility: .visible) {
       Button("删除", role: .destructive) {
         guard let uid = accounts.state.active, entry.authorID.map(String.init) == uid else { return }
@@ -213,6 +182,49 @@ struct DynamicCard: View {
       Button("好") {}
     } message: {
       Text(issue ?? "")
+    }
+  }
+
+  private enum CardPanel: Identifiable {
+    case visibility(VisibilityRequest), editing, ownerSettings, reporting, poster
+    var id: Int {
+      switch self {
+      case .visibility: 0
+      case .editing: 1
+      case .ownerSettings: 2
+      case .reporting: 3
+      case .poster: 4
+      }
+    }
+  }
+  @ViewBuilder private func panelView(_ value: CardPanel) -> some View {
+    switch value {
+    case .visibility(let request): VisibilityPanel(request: request)
+    case .editing:
+      if let uid = accounts.state.active, uid == entry.authorID.map(String.init) {
+        DynamicEditView(id: entry.id, uid: uid, changed: changed)
+      }
+    case .ownerSettings:
+      if let uid = accounts.state.active, uid == entry.authorID.map(String.init) {
+        PiliNavigationStack {
+          MomentOwnerSettings(entry: entry, uid: uid, changed: changed)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { panel = nil } } }
+        }
+      }
+    case .reporting:
+      if let uid = accounts.state.active, let mid = entry.authorID {
+        PiliNavigationStack {
+          CommunityReport(target: .moment(id: entry.id, author: mid), uid: uid) { hidden = true }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { panel = nil } } }
+        }
+      }
+    case .poster:
+      if let url = shareURL {
+        PiliNavigationStack {
+          SharePoster(content: .moment(entry, link: url))
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { panel = nil } } }
+        }
+      }
     }
   }
 
@@ -331,7 +343,7 @@ struct DynamicCard: View {
         HStack(alignment: .top, spacing: 6) {
           Image(systemName: line.type == 1 ? "text.bubble" : "hand.thumbsup").font(.caption)
           ReplyRichText(nodes: line.nodes, maxLines: 2, permitsPreview: false, dynamicID: entry.id,
-            textStyle: .footnote)
+            textStyle: .footnote, expandable: false)
         }
       }
     }
@@ -398,13 +410,25 @@ struct DynamicCard: View {
       }
     } else {
       let columns = photos.count == 2 || photos.count == 4 ? 2 : 3
-      LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: columns), spacing: 4) {
-        ForEach(photos.indices, id: \.self) { i in
-          GalleryLink(photos, index: i) {
-            Color.clear.aspectRatio(1, contentMode: .fit)
-              .overlay { GalleryThumb(photo: photos[i], fill: true) }
-              .background(.quaternary)
-              .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+      // Plain rows, not a LazyVGrid: a lazy grid inside each card of a lazy feed was one more
+      // lazy container to set up and measure as every card scrolled in, for at most nine cells.
+      VStack(alignment: .leading, spacing: 4) {
+        ForEach(Array(stride(from: 0, to: photos.count, by: columns)), id: \.self) { start in
+          HStack(spacing: 4) {
+            ForEach(start..<start + columns, id: \.self) { i in
+              if i < photos.count {
+                GalleryLink(photos, index: i) {
+                  Color.clear.aspectRatio(1, contentMode: .fit)
+                    .overlay { GalleryThumb(photo: photos[i], fill: true) }
+                    .background(.quaternary)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .frame(maxWidth: .infinity)
+              } else {
+                Color.clear.aspectRatio(1, contentMode: .fit).frame(maxWidth: .infinity)
+                  .accessibilityHidden(true)
+              }
+            }
           }
         }
       }
@@ -431,13 +455,13 @@ struct DynamicCard: View {
             authorID: entry.authorID.map(String.init),
             thumb: kind == 17 ? entry.authorFace : entry.pictures.first))
       }
-      Button("保存动态图片", systemImage: "photo") { poster = true }
+      Button("保存动态图片", systemImage: "photo") { panel = .poster }
       if let mid = entry.authorID, String(mid) == accounts.state.active {
         Section {
-          Button("可见范围与评论", systemImage: "eye") { ownerSettings = true }
-          Button("编辑动态", systemImage: "pencil") { editing = true }
+          Button("可见范围与评论", systemImage: "eye") { panel = .ownerSettings }
+          Button("编辑动态", systemImage: "pencil") { panel = .editing }
           Button("检查公开可见性", systemImage: "checkmark.shield") {
-            if let uid = accounts.state.active { visibility = VisibilityRequest(.moment(entry.id), user: uid) }
+            if let uid = accounts.state.active { panel = .visibility(VisibilityRequest(.moment(entry.id), user: uid)) }
           }
           Button(entry.pinned ? "取消置顶" : "置顶", systemImage: entry.pinned ? "pin.slash" : "pin") {
             if let uid = accounts.state.active {
@@ -457,7 +481,7 @@ struct DynamicCard: View {
             if inside { pageCloser?.close() }
           }
           if accounts.state.active != nil {
-            Button("举报", systemImage: "exclamationmark.bubble", role: .destructive) { reporting = true }
+            Button("举报", systemImage: "exclamationmark.bubble", role: .destructive) { panel = .reporting }
           } else {
             LocalMute(mid: mid) { hidden = true }
           }
@@ -518,15 +542,15 @@ struct DynamicActionBar: View {
   var changed: () -> Void = {}
   @EnvironmentObject private var accounts: AccountContext
   @State private var likedReceipt: Bool?
-  @State private var repost = false
-  @State private var login = false
+  @State private var sheet: BarSheet?
+  private enum BarSheet: Int, Identifiable { case repost, login; var id: Int { rawValue } }
   @State private var busy = false
   @State private var issue: String?
 
   var body: some View {
     HStack(spacing: 0) {
       Button {
-        if accounts.state.active == nil { login = true } else { repost = true }
+        sheet = accounts.state.active == nil ? .login : .repost
       } label: {
         item("arrowshape.turn.up.right", count(entry.forwardCount) ?? "转发")
       }.accessibilityLabel("转发")
@@ -549,8 +573,12 @@ struct DynamicActionBar: View {
     .frame(height: 42)
     .onChange(of: accounts.state.active) { _, _ in likedReceipt = nil }
     .onChange(of: entry.liked) { _, _ in likedReceipt = nil }
-    .piliSheet(isPresented: $repost) { DynamicComposer(repost: entry.id) { changed() } }
-    .piliSheet(isPresented: $login) { PiliNavigationStack { QRLoginView() } }
+    .piliSheet(item: $sheet) { value in
+      switch value {
+      case .repost: DynamicComposer(repost: entry.id) { changed() }
+      case .login: PiliNavigationStack { QRLoginView() }
+      }
+    }
     .alert("动态", isPresented: Binding(get: { issue != nil }, set: { if !$0 { issue = nil } })) {
       Button("好") {}
     } message: {
@@ -583,7 +611,7 @@ struct DynamicActionBar: View {
         }.disabled(busy).accessibilityLabel(liked ? "取消点赞" : "点赞")
       }
     } else {
-      Button { login = true } label: { item("hand.thumbsup", count(entry.likeCount) ?? "点赞") }
+      Button { sheet = .login } label: { item("hand.thumbsup", count(entry.likeCount) ?? "点赞") }
         .accessibilityLabel("点赞")
     }
   }

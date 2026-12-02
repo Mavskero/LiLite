@@ -29,8 +29,11 @@ struct DynamicRichContent: View {
       ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
         switch segment {
         case .text(let part):
+          // A capped preview in a feed opens the moment on a tap, so it has no "展开": one text
+          // layout instead of three (the hidden cap, the overflow probe and the visible run).
           ReplyRichText(
-            nodes: part, maxLines: maxLines, permitsPreview: permitsPreview, dynamicID: dynamicID)
+            nodes: part, maxLines: maxLines, permitsPreview: permitsPreview, dynamicID: dynamicID,
+            expandable: maxLines == 0 || permitsPreview)
         case .images(let pics):
           LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 4)], spacing: 4) {
             ForEach(pics.indices, id: \.self) { i in

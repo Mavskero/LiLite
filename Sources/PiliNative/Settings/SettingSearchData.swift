@@ -82,6 +82,10 @@ GallerySettings/缩略图质量
 GallerySettings/长按缩略图显示菜单
 GallerySettings/预览实况照片
 InteractionScaleOptions/下拉刷新
+InteractionScaleOptions/首页横滑切换栏目
+InteractionScaleOptions/自动旋转
+InteractionScaleOptions/外屏自动旋转
+InteractionScaleOptions/内屏自动旋转
 InteractionScaleOptions/应用缩放
 InteractionScaleOptions/指示器高度
 InteractionScaleOptions/横向滑动
@@ -311,6 +315,7 @@ VODLineSettings/选择最快
 VODLineSettings/音频单独选线
 ViewportSettings/双指允许缩小画面
 ViewportSettings/底部进度条
+ViewportSettings/控件自动隐藏
 ViewportSettings/延长播放控件显示时间
 ViewportSettings/播放画面延伸到屏幕边缘
 ViewportSettings/番剧与国创超分辨率

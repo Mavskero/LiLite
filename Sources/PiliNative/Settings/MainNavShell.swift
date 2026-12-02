@@ -66,6 +66,9 @@ struct HomeChannelTopAction: Equatable {
   @ObservationIgnored private var mounted: [MainTab: WeakView] = [:]
   @ObservationIgnored private var touched: [MainTab: WeakView] = [:]
   @ObservationIgnored var reselect = RootTabReselect()
+  /// 首页横滑切换栏目: moves to the column `step` places away in the user's order. False when
+  /// there is none that way (the swipe is then left to anything else under the finger).
+  @ObservationIgnored var step: ((Int, Bool) -> Bool)?
   private final class WeakView {
     weak var value: UIView?
     init(_ view: UIView) { value = view }
@@ -138,6 +141,7 @@ private struct TabRootMarker: ViewModifier {
   let tab: MainTab
   @Environment(\.navChrome) private var chrome
   @Environment(\.owningTab) private var owner
+  @AppStorage(MainColumnSwipe.key) private var swipeColumns = false
   @State private var token = UUID()
   func body(content: Content) -> some View {
     content.background {
@@ -146,6 +150,10 @@ private struct TabRootMarker: ViewModifier {
           chrome.drag(tab, delta: delta, top: top, scroll: scroll)
         }, ended: { velocity in chrome.release(tab, velocity: velocity) })
         .allowsHitTesting(false)
+        if swipeColumns && tab != .search {
+          MainColumnSwipe { step, commit in chrome.active == tab && (chrome.step?(step, commit) ?? false) }
+            .allowsHitTesting(false).accessibilityHidden(true)
+        }
       }
     }.onAppear { if owner == tab { chrome?.show(tab, token) } }
       .onDisappear { if owner == tab { chrome?.leave(tab, token) } }
@@ -243,6 +251,19 @@ struct MainNavShell: View {
       if layout.tabs.contains(.mine) { TabCrossfade.run { select(.mine) } } else { shortcut = .profile }
     })
     .onChange(of: incoming[active]?.id) { _, id in if id != nil { shortcut = nil } }
+    .onChange(of: contentTabs, initial: true) { _, tabs in
+      let selection = $active
+      chrome.step = { step, commit in
+        guard let i = tabs.firstIndex(of: selection.wrappedValue), tabs.indices.contains(i + step) else {
+          return false
+        }
+        if commit {
+          TouchFeedback.light()
+          TabCrossfade.run { selection.wrappedValue = tabs[i + step] }
+        }
+        return true
+      }
+    }
     .onChange(of: active, initial: true) { _, value in
       chrome.reselect = RootTabReselect()
       chrome.active = value
@@ -333,5 +354,99 @@ struct MainNavShell: View {
       return
     }
     active = t
+  }
+}
+
+/// 首页横滑切换栏目 (界面与手势): a horizontal swipe on a column's root page moves to the next or
+/// previous column (首页 · 动态 · 我的). Attached to the root page's own controller view, so pages
+/// pushed above it keep their back swipe; swipes that start on something that scrolls sideways
+/// (a carousel, the channel chips) stay with it.
+struct MainColumnSwipe: UIViewRepresentable {
+  static let key = "navigation.swipeColumns"
+  /// (step, commit): with commit false only asks whether a column lies that way.
+  let step: (Int, Bool) -> Bool
+  func makeCoordinator() -> Coordinator { Coordinator() }
+  func makeUIView(context: Context) -> Probe {
+    let v = Probe()
+    v.coordinator = context.coordinator
+    context.coordinator.step = step
+    return v
+  }
+  func updateUIView(_ v: Probe, context: Context) { context.coordinator.step = step }
+  static func dismantleUIView(_ v: Probe, coordinator: Coordinator) { coordinator.detach() }
+
+  final class Probe: UIView {
+    weak var coordinator: Coordinator?
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      isUserInteractionEnabled = false
+    }
+    required init?(coder: NSCoder) { nil }
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      if window != nil { coordinator?.attach(near: self) }
+    }
+  }
+  @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+    var step: ((Int, Bool) -> Bool)?
+    private weak var host: UIView?
+    private lazy var pan: UIPanGestureRecognizer = {
+      let p = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
+      p.delegate = self
+      p.cancelsTouchesInView = false
+      p.maximumNumberOfTouches = 1
+      return p
+    }()
+    func attach(near probe: UIView) {
+      guard let next = Self.pageView(of: probe), next !== host else { return }
+      detach()
+      host = next
+      next.addGestureRecognizer(pan)
+    }
+    func detach() {
+      host?.removeGestureRecognizer(pan)
+      host = nil
+    }
+    /// The view of the controller that holds this page directly under its navigation controller.
+    private static func pageView(of view: UIView) -> UIView? {
+      var responder: UIResponder? = view
+      var firstController: UIViewController?
+      while let r = responder {
+        if let vc = r as? UIViewController {
+          if firstController == nil { firstController = vc }
+          if vc.parent is UINavigationController { return vc.view }
+        }
+        responder = r.next
+      }
+      return firstController?.view
+    }
+    private func direction(_ dx: CGFloat) -> Int { dx < 0 ? 1 : -1 }
+    func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+      guard g === pan, let host else { return false }
+      let v = pan.velocity(in: host)
+      guard abs(v.x) > abs(v.y) * 1.5, abs(v.x) > 40 else { return false }
+      // Something under the finger that scrolls sideways keeps the swipe.
+      var hit = host.hitTest(pan.location(in: host), with: nil)
+      while let view = hit, view !== host {
+        if let scroll = view as? UIScrollView, scroll.isScrollEnabled,
+          scroll.contentSize.width > scroll.bounds.width + 1
+        {
+          return false
+        }
+        if view is UISlider || view is UISwitch { return false }
+        hit = view.superview
+      }
+      return step?(direction(v.x), false) ?? false
+    }
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    @objc private func panned(_ g: UIPanGestureRecognizer) {
+      guard g.state == .ended, let host else { return }
+      let t = g.translation(in: host), v = g.velocity(in: host)
+      guard abs(t.x) > abs(t.y) * 1.2 else { return }
+      let far = abs(t.x) > min(120, host.bounds.width * 0.25)
+      let flick = abs(v.x) > 650 && abs(t.x) > 30 && (v.x < 0) == (t.x < 0)
+      guard far || flick else { return }
+      _ = step?(direction(t.x), true)
+    }
   }
 }

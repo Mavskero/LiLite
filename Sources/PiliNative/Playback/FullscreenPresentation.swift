@@ -58,8 +58,76 @@ struct FullscreenSwipe: ViewModifier {
     (WindowCanvas.shared.large ? FullscreenMode.keep : FullscreenMode.video).rawValue
   }
   static func allowed(_ window: UIWindow?) -> UIInterfaceOrientationMask {
-    if let scene = window?.windowScene, let mask = byScene[ObjectIdentifier(scene)]?.mask { return mask }
-    return (window?.traitCollection.userInterfaceIdiom ?? UIDevice.current.userInterfaceIdiom) == .pad ? .all : .allButUpsideDown
+    if let scene = window?.windowScene, let mask = byScene[ObjectIdentifier(scene)]?.mask {
+      return restrict(mask, window: window)
+    }
+    return restrict(idiomDefault(window), window: window)
+  }
+  private static func idiomDefault(_ window: UIWindow?) -> UIInterfaceOrientationMask {
+    (window?.traitCollection.userInterfaceIdiom ?? UIDevice.current.userInterfaceIdiom) == .pad ? .all : .allButUpsideDown
+  }
+  /// 界面与手势 → 自动旋转: the directions the person keeps for the screen this window is on
+  /// (the outer / phone screen or the inner / iPad one), nil when every direction is allowed.
+  static func userLimit(_ window: UIWindow?) -> UIInterfaceOrientationMask? {
+    guard let window else { return nil }
+    let screen = window.windowScene?.screen ?? window.screen
+    return RotationLimit.current(large: WindowCanvas.isLarge(screen.bounds.size)).mask
+  }
+  /// `mask` narrowed to the person's directions. A request with none of them (fullscreen asking
+  /// for portrait while only landscape is kept) gets the person's directions instead.
+  static func restrict(_ mask: UIInterfaceOrientationMask, window: UIWindow?) -> UIInterfaceOrientationMask {
+    guard let limit = userLimit(window) else { return mask }
+    let narrowed = mask.intersection(limit)
+    if !narrowed.isEmpty { return narrowed }
+    let fallback = limit.intersection(idiomDefault(window))
+    return fallback.isEmpty ? mask : fallback
+  }
+  static func keyWindow(_ scene: UIWindowScene?) -> UIWindow? {
+    scene?.windows.first { $0.isKeyWindow } ?? scene?.windows.first
+  }
+  static var activeWindow: UIWindow? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    return keyWindow(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
+  }
+  /// After the setting changes or the app moves between the outer and inner screens: asks UIKit
+  /// for the directions again, turning the scene if it now faces a direction no longer allowed.
+  static func refreshAll() {
+    for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+      guard let window = keyWindow(scene) else { continue }
+      var top = window.rootViewController
+      while let next = top?.presentedViewController { top = next }
+      top?.setNeedsUpdateOfSupportedInterfaceOrientations()
+      let mask = allowed(window)
+      let current = UIInterfaceOrientationMask(rawValue: 1 << scene.interfaceOrientation.rawValue)
+      if mask.intersection(current).isEmpty {
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+      }
+    }
+  }
+}
+
+/// 界面与手势 → 自动旋转, one choice for the outer screen (iPhone) and one for the inner screen
+/// (unfolded iPhone Duo, iPad). Turning the device toward a direction left out does nothing.
+enum RotationLimit: Int, CaseIterable, Identifiable {
+  case free, portrait, landscape
+  static let compactKey = "rotation.compact", largeKey = "rotation.large"
+  var id: Self { self }
+  var label: String {
+    switch self {
+    case .free: "不限制"
+    case .portrait: "仅竖屏"
+    case .landscape: "仅横屏（左右）"
+    }
+  }
+  var mask: UIInterfaceOrientationMask? {
+    switch self {
+    case .free: nil
+    case .portrait: [.portrait, .portraitUpsideDown]
+    case .landscape: .landscape
+    }
+  }
+  static func current(large: Bool, _ d: UserDefaults = .standard) -> Self {
+    Self(rawValue: d.integer(forKey: large ? largeKey : compactKey)) ?? .free
   }
 }
 /// The owner keeps its mask until the cover is gone, including the return rotation.
@@ -95,9 +163,11 @@ struct FullscreenSwipe: ViewModifier {
     last = mask
     TheaterOrientation.byScene[ObjectIdentifier(scene)] = .init(token: token, mask: mask)
     invalidate(scene)
+    // The person's 自动旋转 choice wins over the direction the video asks for.
+    let wanted = TheaterOrientation.restrict(mask, window: TheaterOrientation.keyWindow(scene))
     let current = UIInterfaceOrientationMask(rawValue: 1 << scene.interfaceOrientation.rawValue)
-    guard mask.intersection(current).isEmpty else { return false }
-    scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { [weak self] _ in
+    guard wanted.intersection(current).isEmpty else { return false }
+    scene.requestGeometryUpdate(.iOS(interfaceOrientations: wanted)) { [weak self] _ in
       guard let self, self.held, self.last == mask else { return }
       TheaterOrientation.byScene[ObjectIdentifier(scene)] = nil
       self.invalidate(scene)
@@ -175,6 +245,11 @@ struct RotateToFullscreen: ViewModifier {
   }
   private func follow(_ o: UIDeviceOrientation) {
     guard enabled else { return }
+    // A direction left out in 自动旋转 neither opens nor closes fullscreen.
+    if let limit = TheaterOrientation.userLimit(TheaterOrientation.activeWindow) {
+      if o.isLandscape, !limit.contains(.landscapeLeft) { return }
+      if o == .portrait, !limit.contains(.portrait) { return }
+    }
     if o.isLandscape, !theater {
       byRotation = true
       theater = true
@@ -239,8 +314,10 @@ struct PortraitLock: UIViewControllerRepresentable {
       scene = s
       TheaterOrientation.byScene[ObjectIdentifier(s)] = .init(token: token, mask: .portrait)
       top(w.rootViewController)?.setNeedsUpdateOfSupportedInterfaceOrientations()
-      if s.interfaceOrientation != .portrait {
-        s.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+      let wanted = TheaterOrientation.restrict(.portrait, window: w)
+      let current = UIInterfaceOrientationMask(rawValue: 1 << s.interfaceOrientation.rawValue)
+      if wanted.intersection(current).isEmpty {
+        s.requestGeometryUpdate(.iOS(interfaceOrientations: wanted)) { _ in }
       }
     }
     func release() {

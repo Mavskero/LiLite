@@ -146,8 +146,19 @@ struct RetainedDeck<Choice:Hashable,Content:View>:View {
         }
       } else {
         ZStack {
-          ForEach(choices,id:\.self){choice in page(choice).opacity(choice==selection ? 1:0)}
+          ForEach(choices,id:\.self){choice in
+            Group {
+              if let viewport { page(choice).frame(width: viewport.width, height: viewport.height) }
+              else { page(choice) }
+            }.opacity(choice==selection ? 1:0)
+          }
         }.animation(.easeInOut(duration: 0.2), value: selection)
+        // Without the pager the indicator still has to follow the selection.
+        .onChange(of: selection, initial: true) { _, value in
+          if let i = choices.firstIndex(of: value) {
+            withAnimation(.snappy) { onProgress?(CGFloat(i)) }
+          }
+        }
       }
     }.onChange(of:selection,initial:true){_,v in
       visited.insert(v)

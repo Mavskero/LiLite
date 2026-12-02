@@ -29,7 +29,12 @@ import UIKit
     guard next.width > 0, next.height > 0, next.width.isFinite, next.height.isFinite else { return }
     if next != size { size = next }
     let l = Self.isLarge(next)
-    if l != large { large = l }
+    if l != large {
+      large = l
+      // Folding or unfolding an iPhone Duo moves the app to the other screen, which may keep
+      // other directions (界面与手势 → 自动旋转).
+      DispatchQueue.main.async { TheaterOrientation.refreshAll() }
+    }
     let wide = next.width > next.height
     if wide != landscape { landscape = wide }
   }

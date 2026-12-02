@@ -23,6 +23,7 @@ struct Theater: View {
   @AppStorage("play.gravity") private var gravity = "fit"
   @AppStorage("player.bottomProgress") private var progress = 0
   @AppStorage("player.longControls") private var longer = false
+  @AppStorage(ControlsAutoHide.key) private var hideDelay = ControlsAutoHide.standard
   @AppStorage("player.shrink") private var shrinks = true
   /// "延伸到边缘": the controls go to the screen's edges too.
   @AppStorage("player.edgeToEdge") private var edgeToEdge = false
@@ -248,7 +249,7 @@ struct Theater: View {
     .onChange(of: shrinks) { _, enabled in if !enabled && zoom.scale < 1 { resetZoom() } }
     .onChange(of: clock.playing) { _, _ in wake() }
     .onChange(of: controlsFocused) { _, _ in wake() }
-    .onChange(of: longer) { _, _ in wake() }
+    .onChange(of: hideDelayKey) { _, _ in wake() }
     .onChange(of: voiceOver) { _, on in
       if on { visible = true }
       wake()
@@ -259,11 +260,13 @@ struct Theater: View {
       touch.horizontalSeek = nil
       touch.reveal = nil
     }
-    // The official client's auto-hide: 3 s after the controls come up, and only while playing —
-    // paused, they stay until tapped away. Resuming restarts the timer (clock.playing above).
+    // The official client's auto-hide: a while after the controls come up (3 s unless changed in
+    // 画面与控件), and only while playing — paused, they stay until tapped away. Resuming restarts
+    // the timer (clock.playing above). 0 keeps them up until tapped away.
     .task(id: pulse) {
       guard visible, !system, showsControls, !editing, panel == nil else { return }
-      do { try await Task.sleep(for: .seconds(longer ? 30 : 3)) } catch { return }
+      guard autoHideDelay > 0 else { return }
+      do { try await Task.sleep(for: .seconds(autoHideDelay)) } catch { return }
       if ProcessInfo.processInfo.systemUptime < holdUntil {
         pulse &+= 1
         return
@@ -279,6 +282,8 @@ struct Theater: View {
     }
     .modifier(lockFollowing)
   }
+  private var autoHideDelay: Double { ControlsAutoHide.seconds(hideDelay, longer: longer) }
+  private var hideDelayKey: Double { longer ? -hideDelay - 1 : hideDelay }
   /// The lock offer and the locked state (split from `body` for the type checker).
   private var lockFollowing: LockFollowing {
     LockFollowing(detached: detached, locked: slots.locked, suspended: slots.suspended) { revealed in
@@ -341,10 +346,20 @@ struct Theater: View {
   /// controls keep to.
   /// Where the fullscreen chrome's rows end: the safe area, narrowed to the picture's sides.
   private func chromeEdges(safe: CGSize, insets: EdgeInsets, picture: CGFloat) -> EdgeInsets {
-    let side = (safe.width < safe.height ? 16 : 0) + Self.pictureInset(size: safe, picture: picture)
-    return EdgeInsets(top: insets.top, leading: insets.leading + side, bottom: insets.bottom,
-      trailing: insets.trailing + side)
+    let inset = Self.pictureInset(size: safe, picture: picture)
+    if safe.width < safe.height {
+      return EdgeInsets(top: insets.top, leading: insets.leading + 16 + inset, bottom: insets.bottom,
+        trailing: insets.trailing + 16 + inset)
+    }
+    // Landscape takes its margins from the safe area, but a screen with none at the sides (the
+    // iPhone Duo's inner display, iPad) put the bars, the close glyph and play right on its
+    // rounded edges and partly past them: keep a margin of its own there.
+    let minimum = Self.landscapeMargin(WindowCanvas.isLarge(CGSize(width: safe.width, height: safe.height)))
+    return EdgeInsets(top: insets.top, leading: max(insets.leading, minimum) + inset,
+      bottom: max(insets.bottom, 8), trailing: max(insets.trailing, minimum) + inset)
   }
+  /// The least side margin of the landscape fullscreen chrome (large screens have rounder corners).
+  static func landscapeMargin(_ large: Bool) -> CGFloat { large ? 32 : 20 }
   /// Locked: the closed lock stays exactly where play and the open lock were, and any tap on the
   /// picture says how to unlock — before, the lock sat out in the margin and taps did nothing, so a
   /// lock hit by accident (it is offered where pause was) looked like a frozen player.

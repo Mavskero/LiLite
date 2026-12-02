@@ -4,7 +4,9 @@ import UIKit.UIGestureRecognizerSubclass
 
 /// Resolve horizontal gestures at the UIKit level before SwiftUI drags and scroll views start.
 private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
-  enum Priority: Int { case navigation, page, fullscreen }
+  /// `presentation` closes whatever is presented when nothing above it goes Back; `keyboard` puts
+  /// the keyboard away before anything else, as Android's Back does.
+  enum Priority: Int { case presentation, navigation, page, fullscreen, keyboard }
 
   let priority: Priority
   private let canStart: () -> Bool
@@ -36,10 +38,11 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
   }
 
   func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-    guard let host = view, canStart() else { return false }
+    guard let host = view else { return false }
     if start != nil { return true }
+    // The edge first: window-wide recognizers see every touch, and `canStart` can look around.
     let position = touch.location(in: host)
-    guard direction(at: position, in: host) != nil else { return false }
+    guard direction(at: position, in: host) != nil, canStart() else { return false }
     start = position
     return true
   }
@@ -92,6 +95,8 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
   }
 
   private init(nav: UINavigationController) { self.nav = nav }
+
+  static func installed(on nav: UINavigationController) -> Bool { objc_getAssociatedObject(nav, &key) != nil }
 
   private var pageToPop: UIViewController? {
     guard let nav, nav.viewControllers.count > 1, let top = nav.topViewController,
@@ -258,5 +263,91 @@ struct PageEdgeAction: UIViewControllerRepresentable {
     interactionControllerFor animation: UIViewControllerAnimatedTransitioning) -> UIViewControllerInteractiveTransitioning? {
     if animation === animator { return zoom.map { $0 as UIViewControllerInteractiveTransitioning } ?? interaction }
     return original?.navigationController?(nav, interactionControllerFor: animation)
+  }
+}
+
+/// Back everywhere else, as on Android: from either edge of any window, the keyboard goes away
+/// first; then (when no page, player or stack claimed the swipe) a presented sheet, cover,
+/// picture viewer or popover closes. Installed once per window.
+@MainActor final class WindowEdgeBack: NSObject {
+  private static var key: UInt8 = 0
+  private weak var window: UIWindow?
+
+  static func install(on window: UIWindow) {
+    guard objc_getAssociatedObject(window, &key) == nil else { return }
+    let back = WindowEdgeBack(window: window)
+    let keyboard = PriorityEdgePan(priority: .keyboard, canStart: { [weak back] in back?.editing != nil },
+      handle: { [weak back] pan in
+        if pan.state == .ended, pan.completed { back?.editing?.resignFirstResponder() }
+      })
+    let presented = PriorityEdgePan(priority: .presentation, canStart: { [weak back] in back?.step != nil },
+      handle: { [weak back] pan in
+        if pan.state == .ended, pan.completed { back?.goBack() }
+      })
+    window.addGestureRecognizer(keyboard)
+    window.addGestureRecognizer(presented)
+    objc_setAssociatedObject(window, &key, back, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+  }
+
+  private init(window: UIWindow) { self.window = window }
+
+  /// The text input in this window that has the keyboard.
+  private var editing: UIResponder? {
+    guard let window, let responder = UIResponder.piliFirstResponder(), responder is UITextInput,
+      let view = responder as? UIView, view.window === window else { return nil }
+    return responder
+  }
+
+  private enum Step { case pop(UINavigationController), dismiss(UIViewController) }
+
+  private var step: Step? {
+    guard let window, let root = window.rootViewController else { return nil }
+    var top = root
+    while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+    guard top !== root, !top.isBeingPresented, top.transitionCoordinator == nil,
+      !(top is UIAlertController), !CardZoom.busy else { return nil }
+    if let nav = Self.visibleStack(in: top), let page = nav.topViewController {
+      // A page that hid its Back button is busy: neither leave it nor close around it.
+      guard !page.navigationItem.hidesBackButton, nav.transitionCoordinator == nil else { return nil }
+      // Stacks with our own edge Back pop themselves; this one only pops plain stacks.
+      if nav.viewControllers.count > 1 { return NavigationEdgeBack.installed(on: nav) ? nil : .pop(nav) }
+    }
+    if top.isModalInPresentation { return nil }
+    if let sheet = top.presentationController,
+      sheet.delegate?.presentationControllerShouldDismiss?(sheet) == false { return nil }
+    return .dismiss(top)
+  }
+
+  private static func visibleStack(in controller: UIViewController) -> UINavigationController? {
+    if let nav = controller as? UINavigationController { return nav }
+    for child in controller.children where child.viewIfLoaded?.window != nil {
+      if let nav = visibleStack(in: child) { return nav }
+    }
+    return nil
+  }
+
+  private func goBack() {
+    switch step {
+    case .pop(let nav): nav.popViewController(animated: true)
+    case .dismiss(let top):
+      // Close it the way a pull down does, so SwiftUI resets the state that presented it.
+      let sheet = top.presentationController
+      if let sheet { sheet.delegate?.presentationControllerWillDismiss?(sheet) }
+      top.dismiss(animated: true) {
+        if let sheet { sheet.delegate?.presentationControllerDidDismiss?(sheet) }
+      }
+    case nil: break
+    }
+  }
+}
+
+@MainActor private weak var foundFirstResponder: UIResponder?
+extension UIResponder {
+  @objc private func piliCaptureFirstResponder(_ sender: Any?) { foundFirstResponder = self }
+  /// The current first responder of the app, if any.
+  @MainActor static func piliFirstResponder() -> UIResponder? {
+    foundFirstResponder = nil
+    UIApplication.shared.sendAction(#selector(piliCaptureFirstResponder(_:)), to: nil, from: nil, for: nil)
+    return foundFirstResponder
   }
 }

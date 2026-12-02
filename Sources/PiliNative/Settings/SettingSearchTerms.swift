@@ -155,6 +155,7 @@ VODLineSettings/进入时测速	cdnSpeedTest CDN 测速 测速通过模拟加载
 VODLineSettings/音频单独选线	disableAudioCDN 直接采用备用 URL，可解决部分视频无声 音频不跟随 CDN 设置	vod.independentAudio	false
 ViewportSettings/双指允许缩小画面	enableShrinkVideoSize 启用双指缩小视频	player.shrink	true
 ViewportSettings/底部进度条	btmProgressBehavior 底部进度条展示	player.bottomProgress	0
+ViewportSettings/控件自动隐藏	控件自动隐藏 播放控件 隐藏时间 全屏 点击显示	player.hideDelay	3.0
 ViewportSettings/延长播放控件显示时间	enableLongShowControl 延长播放控件显示时间 开启后延长至30秒，便于屏幕阅读器滑动切换控件焦点	player.longControls	false
 ViewportSettings/播放画面延伸到屏幕边缘	removeSafeArea 播放页移除安全边距	player.edgeToEdge	false
 ViewportSettings/番剧与国创超分辨率	superResolutionType 当前:「 」 n默认设置对番剧生效, 其他视频默认关闭 n超分辨率需要启用硬件解码, 若启用硬件解码后仍然不生效, 尝试切换硬件解码器为 auto-copy 超分辨率	player.upscale	0

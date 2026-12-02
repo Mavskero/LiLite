@@ -19,6 +19,9 @@ struct InteractionScaleOptions: View {
   @AppStorage(BackSwipe.key) private var backWidth = BackSwipe.defaultWidth
   @AppStorage(InterfaceInteraction.displacement) private var displacement = 20.0
   @AppStorage(InterfaceInteraction.scale) private var scale = 1.0
+  @AppStorage(MainColumnSwipe.key) private var swipeColumns = false
+  @AppStorage(RotationLimit.compactKey) private var compactRotation = RotationLimit.free.rawValue
+  @AppStorage(RotationLimit.largeKey) private var largeRotation = RotationLimit.free.rawValue
   @State private var proposed = 1.0
   var body: some View {
     Form {
@@ -40,16 +43,30 @@ struct InteractionScaleOptions: View {
       } header: {
         Text("返回手势")
       } footer: {
-        Text("从屏幕任一侧边缘向内滑动以返回。全屏播放时，先退出全屏。")
+        Text("从屏幕任一侧边缘向内滑动以返回，与安卓返回手势一致：先收起键盘，再依次退出全屏、关闭图片与弹窗、返回上一页。")
       }
       Section {
         SettingSlider(title: "起始距离", value: $threshold, range: 0...200, step: 1) { $0.formatted() + " 点" }
           .settingAnchor("InteractionScaleOptions/起始距离")
+        Toggle("首页横滑切换栏目", isOn: $swipeColumns)
+          .settingAnchor("InteractionScaleOptions/首页横滑切换栏目")
       } header: {
         Text("横向滑动")
       } footer: {
-        Text("手指横向移动超过这个距离后才开始切换页面，数值越大越不容易误触。")
+        Text("手指横向移动超过这个距离后才开始切换页面，数值越大越不容易误触。开启「首页横滑切换栏目」后，在首页、动态、我的之间横滑切换，首页分区改为点选切换。")
       }.settingAnchor("InteractionScaleOptions/横向滑动")
+      Section {
+        Picker("外屏 / iPhone", selection: $compactRotation) {
+          ForEach(RotationLimit.allCases) { Text($0.label).tag($0.rawValue) }
+        }.settingAnchor("InteractionScaleOptions/外屏自动旋转")
+        Picker("内屏 / iPad", selection: $largeRotation) {
+          ForEach(RotationLimit.allCases) { Text($0.label).tag($0.rawValue) }
+        }.settingAnchor("InteractionScaleOptions/内屏自动旋转")
+      } header: {
+        Text("自动旋转")
+      } footer: {
+        Text("屏蔽不需要的方向，例如选「仅横屏」后只响应左右两个横屏方向。内屏和 iPad 上，iOS 可能不采纳应用的方向限制（系统按全屏可调窗口处理），此时请配合控制中心的方向锁定。")
+      }.settingAnchor("InteractionScaleOptions/自动旋转")
       Section {
         SettingSlider(title: "指示器高度", value: $displacement, range: 10...100, step: 10) { $0.formatted() + " 点" }
           .settingAnchor("InteractionScaleOptions/指示器高度")
@@ -63,10 +80,14 @@ struct InteractionScaleOptions: View {
             backWidth = BackSwipe.defaultWidth
             displacement = 20
             proposed = 1; scale = 1
+            swipeColumns = false
+            compactRotation = RotationLimit.free.rawValue
+            largeRotation = RotationLimit.free.rawValue
           }
         }.frame(maxWidth: .infinity)
       }
     }.navigationTitle("界面与手势").onChange(of: scale, initial: true) { _, v in proposed = InterfaceInteraction.interfaceScale(v) }
+    .onChange(of: "\(compactRotation):\(largeRotation)") { _, _ in TheaterOrientation.refreshAll() }
   }
 }
 struct PlaybackCover: View {

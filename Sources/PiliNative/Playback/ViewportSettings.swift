@@ -3,6 +3,7 @@ import SwiftUI
 struct ViewportSettings: View {
   @AppStorage("player.bottomProgress") private var progress = 0
   @AppStorage("player.longControls") private var longer = false
+  @AppStorage(ControlsAutoHide.key) private var hideDelay = ControlsAutoHide.standard
   @AppStorage(UpscaleSession.key) private var upscaleMode = 0
   @AppStorage("player.shrink") private var shrink = true
   @AppStorage("player.edgeToEdge") private var edges = false
@@ -14,12 +15,17 @@ struct ViewportSettings: View {
         } label: {
           SettingsRowLabel(title: "底部进度条", symbol: "minus", color: .pink)
         }.settingAnchor("ViewportSettings/底部进度条")
+        Picker(selection: $hideDelay) {
+          ForEach(ControlsAutoHide.choices, id: \.self) { Text(ControlsAutoHide.label($0)).tag($0) }
+        } label: {
+          SettingsRowLabel(title: "控件自动隐藏", symbol: "eye.slash", color: .indigo)
+        }.settingAnchor("ViewportSettings/控件自动隐藏")
         SettingToggle(title: "延长播放控件显示时间", symbol: "timer", color: .orange, isOn: $longer)
           .settingAnchor("ViewportSettings/延长播放控件显示时间")
       } header: {
         Text("播放控件")
       } footer: {
-        Text("延长至 30 秒，便于切换控件焦点")
+        Text("点击画面显示播放控件，播放时到时自动隐藏；暂停时不隐藏。「延长」开启时至少 30 秒，便于切换控件焦点")
       }
       Section("画面") {
         Picker(selection: $upscaleMode) {
@@ -66,5 +72,19 @@ struct PlaybackEdgeInsets: ViewModifier {
       .container, edges: fullscreen ? .all : edges ? [.top, .horizontal] : []
     )
     .statusBarHidden(edges || fullscreen)
+  }
+}
+
+/// How long the player's controls stay up after a tap while playing (画面与控件 → 控件自动隐藏).
+enum ControlsAutoHide {
+  static let key = "player.hideDelay"
+  static let standard = 3.0
+  /// 0 = never hide by itself.
+  static let choices: [Double] = [2, 3, 5, 8, 10, 15, 30, 60, 0]
+  static func label(_ v: Double) -> String { v == 0 ? "不自动隐藏" : v.formatted() + " 秒" }
+  static func seconds(_ stored: Double, longer: Bool) -> Double {
+    let v = stored.isFinite ? min(60, max(0, stored)) : standard
+    if v == 0 { return 0 }
+    return longer ? max(30, v) : v
   }
 }

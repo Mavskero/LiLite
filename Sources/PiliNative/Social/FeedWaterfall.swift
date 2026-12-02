@@ -6,6 +6,7 @@ struct FeedWaterfall<Item: Identifiable, Row: View>: View {
   let items: [Item], available: CGFloat, viewport: CGFloat, columns: Int
   @ViewBuilder let row: (Item) -> Row
   @State private var measured: [Item.ID: CGSize] = [:]
+  @State private var pending = PendingSizes<Item.ID>()
   var body: some View {
     let laneWidth = max(1, (available - CGFloat(columns - 1) * 4) / CGFloat(columns))
     let heights = items.map { item -> CGFloat in
@@ -18,7 +19,20 @@ struct FeedWaterfall<Item: Identifiable, Row: View>: View {
     FeedWaterfallWindow(items: items, available: available, viewport: viewport, plan: plan, row: row) { id, size in
       guard size.width > 0, size.height.isFinite else { return }
       let new = CGSize(width: size.width, height: ceil(size.height))
-      if measured[id] != new { measured[id] = new }
+      guard (pending.sizes[id] ?? measured[id]) != new else { return }
+      // Cards that scroll in together report their heights one by one in the same pass. Each
+      // used to re-plan every lane and move every mounted card on its own; apply them at once.
+      pending.sizes[id] = new
+      guard !pending.scheduled else { return }
+      pending.scheduled = true
+      DispatchQueue.main.async {
+        pending.scheduled = false
+        let batch = pending.sizes
+        pending.sizes = [:]
+        var next = measured
+        for (key, value) in batch { next[key] = value }
+        if next != measured { measured = next }
+      }
     }
     .onChange(of: items.count) { old, new in
       if new < old {
@@ -75,6 +89,12 @@ private struct FeedWaterfallWindow<Item: Identifiable, Row: View>: View {
         region = $0
       }
   }
+}
+
+/// Heights reported since the last layout, not observed: writing them renders nothing.
+@MainActor private final class PendingSizes<ID: Hashable> {
+  var sizes: [ID: CGSize] = [:]
+  var scheduled = false
 }
 
 private struct FeedVisibleItem<Item: Identifiable>: Identifiable {

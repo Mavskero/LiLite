@@ -2,7 +2,7 @@ import SwiftUI
 
 struct PlayerPreferenceValues: Codable {
   static let flags = [
-    "play.guestPublicHD", "network.negotiateHTTP2", "network.allowInvalidCertificates", "decoder.hardware", "play.temporaryPreferences", "player.longControls", "player.shrink",
+    "play.guestPublicHD", "network.negotiateHTTP2", "network.allowInvalidCertificates", "decoder.hardware", "play.temporaryPreferences", "player.longControls", "player.shrink", "navigation.swipeColumns",
     "player.edgeToEdge", "play.systemMedia", "layout.horizontal", "layout.member",
     "layout.verticalMedia", "social.waterfall",
     "vod.independentAudio", "vod.speedTest", "appearance.decorate", "emote.preview",
@@ -59,6 +59,7 @@ struct PlayerPreferenceValues: Codable {
     "caption.preference": 0...3, "caption.fullSize": 8...60, "caption.horizontal": 0...120,
     "caption.bottom": 0...200,
     "caption.opacity": 0...1, "caption.weight": 1...9, "caption.stroke": 0...5,
+    ControlsAutoHide.key: 0...60, RotationLimit.compactKey: 0...2, RotationLimit.largeKey: 0...2,
   ]
   // Old backups can still be restored. Their retired controls are ignored when applying them.
   private static let retiredFlags: Set<String> = ["updates.automatic", "player.relativeSeek", "player.seekCurve"]

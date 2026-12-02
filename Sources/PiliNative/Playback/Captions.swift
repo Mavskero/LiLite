@@ -2,6 +2,14 @@ import Foundation
 
 struct SubtitleTrack: Decodable, Identifiable {
   let lan: String, name: String, subtitle_url: String, trackID: String, isAI: Bool
+  /// `subtitle_url_v2`: AI tracks often come with only this one (or with a first address that
+  /// no longer answers), so it is tried after `subtitle_url`.
+  var alternateURL = ""
+  /// Every usable address, first choice first.
+  var urls: [URL] {
+    var seen = Set<String>()
+    return [subtitle_url, alternateURL].compactMap(httpsURL).filter { seen.insert($0.absoluteString).inserted }
+  }
   var id: String { trackID.isEmpty ? lan + ":" + name : trackID }
   var lan_doc: String {
     let text = name.isEmpty ? lan : name
@@ -14,7 +22,7 @@ struct SubtitleTrack: Decodable, Identifiable {
     trackID = id
     isAI = ai || language.lowercased().hasPrefix("ai")
   }
-  enum CodingKeys: String, CodingKey { case lan, lan_doc, subtitle_url, id_str, id, type }
+  enum CodingKeys: String, CodingKey { case lan, lan_doc, subtitle_url, subtitle_url_v2, id_str, id, type, ai_type }
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     let lang = try c.decodeIfPresent(String.self, forKey: .lan) ?? ""
@@ -23,13 +31,14 @@ struct SubtitleTrack: Decodable, Identifiable {
         String.init) ?? ""
     self.init(
       language: lang, name: try c.decodeIfPresent(String.self, forKey: .lan_doc) ?? "",
-      url: try c.decodeIfPresent(String.self, forKey: .subtitle_url) ?? "", id: identifier,
+      url: (try? c.decodeIfPresent(String.self, forKey: .subtitle_url)) ?? "", id: identifier,
       ai: (try? c.decode(Int.self, forKey: .type)) == 1)
+    alternateURL = (try? c.decodeIfPresent(String.self, forKey: .subtitle_url_v2)) ?? ""
   }
   static func ordered(_ list: [Self]) -> [Self] {
     var seen = Set<String>()
     return list.filter {
-      !$0.lan.isEmpty && httpsURL($0.subtitle_url) != nil && seen.insert($0.id).inserted
+      !$0.lan.isEmpty && !$0.urls.isEmpty && seen.insert($0.id).inserted
     }.enumerated().sorted {
       let a = $0.element
       let b = $1.element
@@ -63,10 +72,26 @@ extension BiliAPI {
   func cues(_ t: SubtitleTrack) async throws -> [SubtitleCue] {
     try await subtitleDocument(t).cues
   }
+  /// Tries each of the track's addresses in turn: AI subtitles sometimes have an empty or dead
+  /// `subtitle_url` and only answer at `subtitle_url_v2`.
   func subtitleDocument(_ t: SubtitleTrack) async throws -> SubtitleDocument {
-    guard let url = httpsURL(t.subtitle_url), url.scheme == "https", url.user == nil,
-      url.password == nil
-    else { throw ServiceError("字幕地址无效") }
+    let candidates = t.urls.filter { $0.scheme == "https" && $0.user == nil && $0.password == nil }
+    guard !candidates.isEmpty else { throw ServiceError("字幕地址无效") }
+    var failure: Error = ServiceError("无法读取字幕")
+    for url in candidates {
+      try Task.checkCancellation()
+      do {
+        let doc = try await subtitleDocument(at: url)
+        if !doc.cues.isEmpty || url == candidates.last { return doc }
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch {
+        failure = error
+      }
+    }
+    throw failure
+  }
+  private func subtitleDocument(at url: URL) async throws -> SubtitleDocument {
     var req = URLRequest(url: url, timeoutInterval: 20)
     req.httpShouldHandleCookies = false
     req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")

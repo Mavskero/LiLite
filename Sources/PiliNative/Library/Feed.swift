@@ -341,12 +341,14 @@ private struct HomeDeck: View, Equatable {
   let motion: PagerIndicatorMotion
   let viewport: CGSize, under: CGFloat
   let shelfID: String
+  /// 首页横滑切换栏目: the swipe moves between columns, so the channels change by their chips.
+  @AppStorage(MainColumnSwipe.key) private var swipeColumns = false
   nonisolated static func == (a: Self, b: Self) -> Bool {
     a.channels == b.channels && a.selected == b.selected && a.motion === b.motion
       && a.viewport == b.viewport && a.under == b.under && a.shelfID == b.shelfID
   }
   var body: some View {
-    RetainedDeck(choices: channels, selection: $shelf, viewport: viewport, onProgress: motion.update) { channel in
+    RetainedDeck(choices: channels, selection: $shelf, swipe: !swipeColumns, viewport: viewport, onProgress: motion.update) { channel in
       Group {
         switch channel {
         case .recommended: VideoShelf(shelf: .recommended).equatable().id(shelfID)
