@@ -100,9 +100,60 @@ struct FullscreenSwipe: ViewModifier {
       let mask = allowed(window)
       let current = UIInterfaceOrientationMask(rawValue: 1 << scene.interfaceOrientation.rawValue)
       if mask.intersection(current).isEmpty {
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in
+          DispatchQueue.main.async { updateLock(scene) }
+        }
+      }
+      updateLock(scene)
+    }
+  }
+  /// The unfolded iPhone Duo's inner screen (like an iPad) runs the app in a resizable scene, and
+  /// such scenes ignore the supported directions: only `prefersInterfaceOrientationLocked`
+  /// (iOS 26) holds the scene still. It is asked of the window's view controllers, which SwiftUI
+  /// owns, so their classes get the getter patched once, answering for the person's choice.
+  static func updateLock(_ scene: UIWindowScene) {
+    guard #available(iOS 26.0, *) else { return }
+    for window in scene.windows {
+      var vc = window.rootViewController
+      while let current = vc {
+        OrientationLockHook.patch(current)
+        current.setNeedsUpdateOfPrefersInterfaceOrientationLocked()
+        vc = current.presentedViewController
       }
     }
+  }
+  /// Whether to lock the scene where it faces now: only when a limit is kept for this screen and
+  /// the scene already faces one of the kept directions (a lock keeps the current direction).
+  /// nil leaves the view controller's own answer.
+  static func lockWish(_ window: UIWindow?) -> Bool? {
+    guard let window, let scene = window.windowScene, let limit = userLimit(window) else { return nil }
+    let current = UIInterfaceOrientationMask(rawValue: 1 << scene.interfaceOrientation.rawValue)
+    return !limit.intersection(current).isEmpty
+  }
+}
+
+/// Replaces `prefersInterfaceOrientationLocked` on SwiftUI's view controller classes (see
+/// `TheaterOrientation.updateLock`).
+@MainActor enum OrientationLockHook {
+  private static var patched = Set<ObjectIdentifier>()
+  static func patch(_ controller: UIViewController) {
+    // The base class too, for covers and sheets presented later with classes not seen yet.
+    patch(class: UIViewController.self)
+    patch(class: type(of: controller))
+  }
+  private static func patch(class cls: AnyClass) {
+    guard patched.insert(ObjectIdentifier(cls)).inserted else { return }
+    let selector = NSSelectorFromString("prefersInterfaceOrientationLocked")
+    guard let method = class_getInstanceMethod(cls, selector) else { return }
+    typealias Getter = @convention(c) (AnyObject, Selector) -> Bool
+    let original = unsafeBitCast(method_getImplementation(method), to: Getter.self)
+    let replacement: @convention(block) (UIViewController) -> Bool = { vc in
+      MainActor.assumeIsolated {
+        TheaterOrientation.lockWish(vc.viewIfLoaded?.window) ?? original(vc, selector)
+      }
+    }
+    class_replaceMethod(
+      cls, selector, imp_implementationWithBlock(replacement), method_getTypeEncoding(method))
   }
 }
 
@@ -181,6 +232,7 @@ enum RotationLimit: Int, CaseIterable, Identifiable {
       while let next = top?.presentedViewController { top = next }
       top?.setNeedsUpdateOfSupportedInterfaceOrientations()
     }
+    TheaterOrientation.updateLock(scene)
   }
   private func unlock() {
     if let scene, held {

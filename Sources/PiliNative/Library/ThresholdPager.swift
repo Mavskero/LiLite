@@ -41,7 +41,10 @@ struct ThresholdPager<Page: View>: View {
               let y = v.translation.height
               guard count > 1 else { return }
               if accepted == nil {
-                if abs(y) > max(6, threshold) && abs(y) >= abs(x) {
+                if EdgeBackTouch.active {
+                  // Started in the Back edge strip: the swipe goes Back, not to the next page.
+                  accepted = false
+                } else if abs(y) > max(6, threshold) && abs(y) >= abs(x) {
                   accepted = false
                 } else if InterfaceInteraction.horizontalDrag(x: x, y: y, threshold: threshold) {
                   accepted = allows(x)
@@ -112,10 +115,14 @@ struct ThresholdPager<Page: View>: View {
 private struct SectionSwipe: ViewModifier {
   let enabled: Bool, action: (Int) -> Void
   @AppStorage(InterfaceInteraction.horizontal) private var threshold = 24.0
+  @State private var yielded = false
   func body(content: Content) -> some View {
     content.simultaneousGesture(
-      DragGesture(minimumDistance: max(1, min(12, threshold))).onEnded { v in
-        guard enabled,
+      DragGesture(minimumDistance: max(1, min(12, threshold))).onChanged { _ in
+        if EdgeBackTouch.active { yielded = true }
+      }.onEnded { v in
+        defer { yielded = false }
+        guard enabled, !yielded,
           InterfaceInteraction.horizontalDrag(
             x: v.translation.width, y: v.translation.height, threshold: threshold)
         else { return }

@@ -26,12 +26,22 @@ struct PlaybackCaption: View {
   let model: PlayerModel
   var fullscreen = false, interactive = true
   var body: some View {
-    if !model.cues.isEmpty {
-      PlaybackProgressContent(progress: model.progress) {
-        if let text = model.cues.active(at: model.seconds) {
-          CaptionLine(text: text, fullscreen: fullscreen, interactive: interactive)
+    CaptionTimelineContent(captions: model.captions) { cues in
+      if !cues.isEmpty {
+        PlaybackProgressContent(progress: model.progress) {
+          if let text = cues.active(at: model.seconds) {
+            CaptionLine(text: text, fullscreen: fullscreen, interactive: interactive)
+          }
         }
       }
     }
   }
+}
+
+/// Watches the subtitle session itself, so a track that finishes loading (or is switched on) shows
+/// at once instead of waiting for the surrounding player view to be rebuilt.
+private struct CaptionTimelineContent<Content: View>: View {
+  @ObservedObject var captions: SubtitleSession
+  @ViewBuilder let content: (SubtitleTimeline) -> Content
+  var body: some View { content(captions.timeline) }
 }

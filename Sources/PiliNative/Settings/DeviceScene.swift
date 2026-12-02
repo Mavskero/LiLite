@@ -6,6 +6,20 @@ import UIKit
   func preferredWindowingControlStyle(for windowScene: UIWindowScene) -> UIWindowScene.WindowingControlStyle {
     .minimal
   }
+  /// iOS 27 asks the scene, not the app delegate, for its directions.
+  @available(iOS 27.0, *)
+  func supportedInterfaceOrientations(for windowScene: UIWindowScene) -> UIInterfaceOrientationMask {
+    TheaterOrientation.allowed(TheaterOrientation.keyWindow(windowScene))
+  }
+  /// Turning the device or moving between the Duo's screens: lock again where the scene now faces
+  /// (界面与手势 → 自动旋转).
+  @available(iOS 26.0, *)
+  func windowScene(_ windowScene: UIWindowScene, didUpdateEffectiveGeometry previous: UIWindowScene.Geometry) {
+    guard windowScene.effectiveGeometry.interfaceOrientation != previous.interfaceOrientation
+      || windowScene.effectiveGeometry.coordinateSpace.bounds.size != previous.coordinateSpace.bounds.size
+    else { return }
+    TheaterOrientation.updateLock(windowScene)
+  }
 }
 
 extension DownloadLifecycle {

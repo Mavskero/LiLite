@@ -24,7 +24,10 @@ import UIKit
   fileprivate static var heroes: [String: CGRect] = [:]
   /// The page still on its way open. Its push is long over for UIKit (see
   /// `CardZoomTransition.open`), so another transition can begin under it at any time.
-  fileprivate static var opening: CardZoomTransition?
+  fileprivate static var opening: CardZoomTransition? {
+    didSet { openedAt = CACurrentMediaTime() }
+  }
+  private static var openedAt: CFTimeInterval = 0
 
   static func watch(_ window: UIWindow?) {
     guard let window, !watched.contains(window) else { return }
@@ -85,7 +88,15 @@ import UIKit
   /// How far a finger travels to fold a page all the way into its card.
   static func dragSpan(_ width: CGFloat) -> CGFloat { max(1, min(width, 600)) }
   /// A page is still opening: a swipe back waits for it (a tap on Back turns it round at once).
-  static var busy: Bool { opening != nil }
+  /// An opening runs well under a second; one still marked after two never called back (its
+  /// animator cut short by a rotation or the app leaving), and would hold Back off for good.
+  static var busy: Bool {
+    guard opening != nil else { return false }
+    guard CACurrentMediaTime() - openedAt > 2 else { return true }
+    settle()
+    opening = nil
+    return false
+  }
   private static let systemPages = NSHashTable<UIViewController>.weakObjects()
   /// Whether the system's zoom opened `page`: it also takes it back, by its own gestures, so no
   /// motion or swipe of ours may stand in for it.

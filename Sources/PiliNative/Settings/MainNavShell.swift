@@ -422,7 +422,7 @@ struct MainColumnSwipe: UIViewRepresentable {
     }
     private func direction(_ dx: CGFloat) -> Int { dx < 0 ? 1 : -1 }
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-      guard g === pan, let host else { return false }
+      guard g === pan, let host, !EdgeBackTouch.active else { return false }
       let v = pan.velocity(in: host)
       guard abs(v.x) > abs(v.y) * 1.5, abs(v.x) > 40 else { return false }
       // Something under the finger that scrolls sideways keeps the swipe.

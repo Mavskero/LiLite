@@ -13,6 +13,14 @@ struct GalleryZoom: UIViewRepresentable {
       super.layoutSubviews()
       resized?()
     }
+    /// A zoomed-in picture does not pan under a swipe from the Back edge strip.
+    override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+      if gesture === panGestureRecognizer, EdgeBackTouch.active {
+        let v = panGestureRecognizer.velocity(in: self)
+        if abs(v.x) > abs(v.y) { return false }
+      }
+      return super.gestureRecognizerShouldBegin(gesture)
+    }
   }
   final class Coordinator: NSObject, UIScrollViewDelegate {
     weak var scroll: ImageScroll?

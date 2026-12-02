@@ -55,7 +55,10 @@ struct MotionProbe: UIViewControllerRepresentable {
       guard isViewLoaded, view.window != nil, let nav = navigationController else { return }
       MotionHook.install(nav)
       NavigationEdgeBack.install(on: nav)
-      if let window = view.window { WindowEdgeBack.install(on: window) }
+      if let window = view.window {
+        WindowEdgeBack.install(on: window)
+        if let scene = window.windowScene { TheaterOrientation.updateLock(scene) }
+      }
       if let top = nav.topViewController?.viewIfLoaded, view.isDescendant(of: top) { attached(nav) }
       CardZoom.watch(view.window)
       if let debugAnimationSpeed { view.window?.layer.speed = debugAnimationSpeed }

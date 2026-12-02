@@ -129,6 +129,8 @@ private struct GestureCanvas:View{
                 // A resting finger trembles a few points: the direction is only read once it has
                 // really moved.
                 guard hypot(dx, dy) >= PlayerSlide.decisionDistance else { return }
+                // From the Back edge strip the swipe goes Back (out of fullscreen), not to a seek.
+                if EdgeBackTouch.active, abs(dx) > abs(dy) { return }
                 axis = PlayerSlide.axis(v.translation, from: v.startLocation, size: g.size,
                   levels: slide, screen: screenSwipe, diagonal: enterTheater != nil)
               }

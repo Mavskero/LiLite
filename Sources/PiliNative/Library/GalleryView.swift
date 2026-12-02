@@ -199,7 +199,7 @@ struct GalleryViewer: View {
         let x = v.translation.width, y = v.translation.height
         if swiping == nil {
           // The first picture, at rest at its leading edge: nothing to page or pan back to.
-          swiping = x > 0 && x > abs(y) * 1.2 && page == 0 && edges.allows(x)
+          swiping = !EdgeBackTouch.active && x > 0 && x > abs(y) * 1.2 && page == 0 && edges.allows(x)
         }
         if swiping == true { swipe = max(0, x) }
       }
@@ -299,7 +299,9 @@ struct NativeGallery: View {
     DragGesture(minimumDistance: 12)
       .onChanged { v in
         let x = v.translation.width, y = v.translation.height
-        if swiping == nil { swiping = x > 0 && x > abs(y) * 1.2 && page == 0 && edges.allows(x) }
+        if swiping == nil {
+          swiping = !EdgeBackTouch.active && x > 0 && x > abs(y) * 1.2 && page == 0 && edges.allows(x)
+        }
         if swiping == true { swipe = max(0, x) }
       }
       .onEnded { v in

@@ -439,6 +439,8 @@ struct FullscreenSeekBar: View {
   @State private var detents = SlideDetents()
   /// Where the drag began, as a fraction of the length.
   @State private var origin: Double?
+  /// The drag began in the Back edge strip: it leaves fullscreen and never seeks.
+  @State private var yielded = false
   private var time: Double { scrub ?? external ?? readout.seconds }
   var body: some View {
     HStack(spacing: compact ? 10 : 12) {
@@ -465,7 +467,17 @@ struct FullscreenSeekBar: View {
         .contentShape(Rectangle())
         .gesture(
           DragGesture(minimumDistance: 0).onChanged { v in
-            guard clock.duration > 0 else { return }
+            guard clock.duration > 0, !yielded else { return }
+            if EdgeBackTouch.active {
+              yielded = true
+              if scrub != nil {
+                scrub = nil
+                origin = nil
+                detents.finish()
+                editing(false)
+              }
+              return
+            }
             if scrub == nil {
               TouchFeedback.light(); editing(true)
               origin = min(1, max(0, readout.seconds / clock.duration))
@@ -474,6 +486,10 @@ struct FullscreenSeekBar: View {
             scrub = f * clock.duration
             detents.move(f, origin: origin)
           }.onEnded { v in
+            if yielded {
+              yielded = false
+              return
+            }
             if clock.duration > 0 { seek(min(1, max(0, v.location.x / w)) * clock.duration) }
             scrub = nil
             origin = nil

@@ -13,6 +13,8 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
   private let handle: (PriorityEdgePan) -> Void
   private(set) var inward = 1.0
   private(set) var start: CGPoint?
+  /// The finger `start` belongs to.
+  private weak var startTouch: UITouch?
 
   init(priority: Priority, canStart: @escaping () -> Bool, handle: @escaping (PriorityEdgePan) -> Void) {
     self.priority = priority
@@ -26,9 +28,30 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
 
   @objc private func changed() { handle(self) }
 
+  /// A finger that went down in the edge strip is still down.
+  var tracking: Bool { start != nil && !stale }
+
+  /// Back comes first: a control that already took the touch (a SwiftUI drag such as the
+  /// progress bar, which begins on touch down) does not keep it from beginning. Those drags see
+  /// `EdgeBackTouch` and give the swipe up.
+  override func canBePrevented(by preventing: UIGestureRecognizer) -> Bool {
+    preventing is PriorityEdgePan ? super.canBePrevented(by: preventing) : false
+  }
+
   override func reset() {
     super.reset()
     start = nil
+    startTouch = nil
+    EdgeBackTouch.release(self)
+  }
+
+  /// A touch sequence UIKit cut short (a rotation, a cover or the window changing mid-swipe) can
+  /// end without `reset`. Its `start` then stayed: every later touch counted as the same swipe and
+  /// was read from that old edge, so Back worked only toward one side, or not at all, for good.
+  private var stale: Bool {
+    guard start != nil else { return false }
+    guard let finger = startTouch else { return true }
+    return finger.phase == .ended || finger.phase == .cancelled
   }
 
   private func direction(at point: CGPoint, in host: UIView) -> Double? {
@@ -39,11 +62,26 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
 
   func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
     guard let host = view else { return false }
+    if stale {
+      start = nil
+      startTouch = nil
+      EdgeBackTouch.release(self)
+      if state != .possible {
+        // Stuck mid-gesture: turning it off and on makes UIKit reset it, for the next touch.
+        DispatchQueue.main.async { [weak self] in
+          self?.isEnabled = false
+          self?.isEnabled = true
+        }
+        return false
+      }
+    }
     if start != nil { return true }
     // The edge first: window-wide recognizers see every touch, and `canStart` can look around.
     let position = touch.location(in: host)
     guard direction(at: position, in: host) != nil, canStart() else { return false }
     start = position
+    startTouch = touch
+    EdgeBackTouch.claim(self)
     return true
   }
 
@@ -74,6 +112,21 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
   }
 }
 
+/// Set while a finger that went down in the Back edge strip, where Back can be taken, is still
+/// down. SwiftUI drags (picture paging, swipe-to-close, section swipes, seeking) do not wait on
+/// UIKit recognizers reliably, so the horizontal ones check this and leave the swipe to Back, as
+/// Android's edge gesture takes it before the app.
+@MainActor enum EdgeBackTouch {
+  /// Weak and checked live: a recognizer taken off its view mid-touch (a fullscreen page closing)
+  /// may never be reset, and a stale entry would hold every horizontal drag back for good.
+  private static let owners = NSHashTable<PriorityEdgePan>.weakObjects()
+  static var active: Bool {
+    owners.allObjects.contains { $0.tracking && $0.view?.window != nil }
+  }
+  fileprivate static func claim(_ pan: PriorityEdgePan) { owners.add(pan) }
+  fileprivate static func release(_ pan: PriorityEdgePan) { owners.remove(pan) }
+}
+
 @MainActor final class NavigationEdgeBack: NSObject {
   private static var key: UInt8 = 0
   private weak var nav: UINavigationController?
@@ -99,6 +152,12 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
   static func installed(on nav: UINavigationController) -> Bool { objc_getAssociatedObject(nav, &key) != nil }
 
   private var pageToPop: UIViewController? {
+    // A pop whose transition ended without calling back (cut short by a rotation, a cover or the
+    // window resizing) would leave its driver behind and Back off for good: let it go.
+    if let driver, let nav, nav.transitionCoordinator == nil {
+      driver.abandon(nav)
+      self.driver = nil
+    }
     guard let nav, nav.viewControllers.count > 1, let top = nav.topViewController,
       nav.visibleViewController === top, !top.navigationItem.hidesBackButton,
       nav.presentedViewController == nil, top.presentedViewController == nil,
@@ -162,37 +221,70 @@ struct PageEdgeAction: UIViewControllerRepresentable {
     var action: (() -> Void)?
     var fullscreen = false
     var requiresPresentedOrPushed = false
-    private var visible = false
     private var pan: PriorityEdgePan?
 
+    /// Follows the window itself: appearance callbacks are not reliable for a representable
+    /// (a disappear without the matching appear, during quick fullscreen / rotation changes, used
+    /// to take Back away until the page was rebuilt).
+    private final class Marker: UIView {
+      var moved: (() -> Void)?
+      override func didMoveToWindow() {
+        super.didMoveToWindow()
+        moved?()
+      }
+    }
+
     override func loadView() {
-      view = UIView()
-      view.isUserInteractionEnabled = false
+      let marker = Marker()
+      marker.isUserInteractionEnabled = false
+      marker.moved = { [weak self] in
+        guard let self else { return }
+        if self.viewIfLoaded?.window == nil { self.detach() } else { self.attach() }
+      }
+      view = marker
     }
     override func viewDidAppear(_ animated: Bool) {
       super.viewDidAppear(animated)
-      visible = true
       attach()
     }
-    override func viewWillDisappear(_ animated: Bool) {
-      super.viewWillDisappear(animated)
-      visible = false
-      detach()
+
+    /// Whether this page is the one in front now, read live on every touch.
+    private var showing: Bool {
+      guard let marker = viewIfLoaded, marker.window != nil, onTop else { return false }
+      if let nav = navigationController {
+        guard nav.transitionCoordinator == nil,
+          let page = nav.topViewController?.viewIfLoaded, marker.isDescendant(of: page) else { return false }
+      }
+      return true
     }
 
     private var available: Bool {
-      guard visible, action != nil else { return false }
+      guard action != nil, showing else { return false }
       guard requiresPresentedOrPushed else { return true }
       guard let nav = navigationController else { return false }
       return nav.viewControllers.count > 1 || nav.presentingViewController != nil
         || nav.parent?.presentingViewController != nil
     }
 
+    /// Nothing presented over this page (a sheet over the player goes Back first).
+    private var onTop: Bool {
+      guard let marker = viewIfLoaded, let window = marker.window else { return false }
+      var top = window.rootViewController
+      while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
+      guard let page = top?.viewIfLoaded else { return false }
+      return marker.isDescendant(of: page)
+    }
+
     func attach() {
-      guard available, let marker = viewIfLoaded, marker.window != nil,
+      guard action != nil, let marker = viewIfLoaded, marker.window != nil,
         let parentView = parent?.viewIfLoaded else { detach(); return }
       let page = navigationController?.topViewController?.viewIfLoaded
-      let host = page.flatMap { marker.isDescendant(of: $0) ? $0 : nil } ?? parentView
+      // Fullscreen (the player, the picture viewer) takes Back at the screen's own edges: on the
+      // window, measured against the window. On its own view, a cover laid out past the screen
+      // while turning (the unfolded iPhone Duo) left the right-hand strip outside, unreachable.
+      let host = fullscreen
+        ? (marker.window ?? parentView)
+        : page.flatMap { marker.isDescendant(of: $0) ? $0 : nil } ?? parentView
       if pan?.view === host { return }
       detach()
       let swipe = PriorityEdgePan(priority: fullscreen ? .fullscreen : .page,
@@ -229,6 +321,10 @@ struct PageEdgeAction: UIViewControllerRepresentable {
     if let zoom { zoom.end(finish: finish, velocity: velocity) }
     else if finish { interaction.finish() }
     else { interaction.cancel() }
+  }
+  /// Gives the navigation controller its own delegate back when the pop ended without us.
+  func abandon(_ nav: UINavigationController) {
+    if nav.delegate === self { nav.delegate = original }
   }
   /// `touch` is where the finger went down, in the navigation controller's view.
   func begin(in nav: UINavigationController, rtl: Bool, touch: CGPoint, completion: @escaping () -> Void) {

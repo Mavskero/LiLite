@@ -7,7 +7,14 @@ struct FeedWaterfall<Item: Identifiable, Row: View>: View {
   @ViewBuilder let row: (Item) -> Row
   @State private var measured: [Item.ID: CGSize] = [:]
   @State private var pending = PendingSizes<Item.ID>()
+  /// Bumped with every `measured` write, so the body can tell a re-plan from new content.
+  @State private var measuredVersion = 0
+  @State private var content = ContentGeneration()
   var body: some View {
+    // A body run that did not come from a new measurement came from the list (new items, a new
+    // `row`, a new width): only then may the cards' content differ. Re-plans and scrolling keep
+    // the generation, and the mounted cards skip their bodies, moving only their offsets.
+    let generation = content.next(measuredVersion: measuredVersion)
     let laneWidth = max(1, (available - CGFloat(columns - 1) * 4) / CGFloat(columns))
     let heights = items.map { item -> CGFloat in
       if let size = measured[item.id], abs(size.width - laneWidth) < 0.5 {
@@ -16,7 +23,9 @@ struct FeedWaterfall<Item: Identifiable, Row: View>: View {
       return 240
     }
     let plan = FeedColumnPlan(width: available, columns: columns, heights: heights)
-    FeedWaterfallWindow(items: items, available: available, viewport: viewport, plan: plan, row: row) { id, size in
+    FeedWaterfallWindow(
+      items: items, available: available, viewport: viewport, plan: plan, generation: generation, row: row
+    ) { id, size in
       guard size.width > 0, size.height.isFinite else { return }
       let new = CGSize(width: size.width, height: ceil(size.height))
       guard (pending.sizes[id] ?? measured[id]) != new else { return }
@@ -31,7 +40,10 @@ struct FeedWaterfall<Item: Identifiable, Row: View>: View {
         pending.sizes = [:]
         var next = measured
         for (key, value) in batch { next[key] = value }
-        if next != measured { measured = next }
+        if next != measured {
+          measured = next
+          measuredVersion &+= 1
+        }
       }
     }
     .onChange(of: items.count) { old, new in
@@ -49,6 +61,7 @@ private struct FeedWaterfallWindow<Item: Identifiable, Row: View>: View {
   let available: CGFloat
   let viewport: CGFloat
   let plan: FeedColumnPlan
+  let generation: Int
   @ViewBuilder let row: (Item) -> Row
   let measure: (Item.ID, CGSize) -> Void
   @Environment(\.layoutDirection) private var direction
@@ -67,7 +80,9 @@ private struct FeedWaterfallWindow<Item: Identifiable, Row: View>: View {
             // In a stack, so a row that draws nothing (a moment folded under the one before it)
             // still measures, at no height: unmeasured, it kept the 240 pt guess and left that
             // much blank at the top of the next lanes.
-            VStack(spacing: 0) { row(cell.item) }
+            FeedWaterfallCell(key: .init(id: cell.id, generation: generation, width: plan.width)) {
+              VStack(spacing: 0) { row(cell.item) }
+            }.equatable()
               .padding(.horizontal, 6)
               .frame(width: plan.width, alignment: .leading)
               .fixedSize(horizontal: false, vertical: true)
@@ -88,6 +103,25 @@ private struct FeedWaterfallWindow<Item: Identifiable, Row: View>: View {
       } action: {
         region = $0
       }
+  }
+}
+
+/// One mounted card: its body runs again only for new list content or a new lane width.
+private struct FeedWaterfallCell<ID: Hashable, Content: View>: View, Equatable {
+  struct Key: Equatable { let id: ID, generation: Int, width: CGFloat }
+  let key: Key
+  @ViewBuilder let content: () -> Content
+  nonisolated static func == (a: Self, b: Self) -> Bool { a.key == b.key }
+  var body: some View { content() }
+}
+
+/// See `FeedWaterfall.body`. A class, so counting in the body writes no state.
+@MainActor private final class ContentGeneration {
+  private var seenVersion: Int?
+  private(set) var value = 0
+  func next(measuredVersion: Int) -> Int {
+    if seenVersion == measuredVersion { value &+= 1 } else { seenVersion = measuredVersion }
+    return value
   }
 }
 
