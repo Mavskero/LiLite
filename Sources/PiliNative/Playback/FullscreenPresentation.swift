@@ -142,6 +142,10 @@ struct FullscreenSwipe: ViewModifier {
   /// device reports its direction for; learned each time a scene follows the device.
   private static var offsets: [Bool: Int] = [:]
   private static var watching = false
+  /// The device direction last reported, and per scene which way the device went for the turn it
+  /// is let go for: 1 clockwise, -1 the other way.
+  private static var lastDevice: Int?
+  private static var spins: [ObjectIdentifier: Double] = [:]
   private static func watchDevice() {
     guard !watching else { return }
     watching = true
@@ -149,6 +153,13 @@ struct FullscreenSwipe: ViewModifier {
     NotificationCenter.default.addObserver(
       forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main
     ) { _ in MainActor.assumeIsolated { deviceTurned() } }
+    // Where the device is held now, if already known: later reports are then turns, not the start.
+    DispatchQueue.main.async {
+      guard lastDevice == nil, let device = turns(UIDevice.current.orientation) else { return }
+      lastDevice = device
+      for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+      where offsets[screenKey(scene)] == nil && byScene[ObjectIdentifier(scene)] == nil { learn(scene) }
+    }
   }
   /// Clockwise quarter turns from portrait.
   private static func turns(_ device: UIDeviceOrientation) -> Int? {
@@ -169,6 +180,8 @@ struct FullscreenSwipe: ViewModifier {
   }
   private static func deviceTurned() {
     guard #available(iOS 26.0, *), let device = turns(UIDevice.current.orientation) else { return }
+    let step = lastDevice.map { (device - $0 + 4) % 4 }
+    lastDevice = device
     for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
       // The first report says how the device is held at launch, when the scene faced that way.
       guard let offset = offsets[screenKey(scene)] else { learn(scene); continue }
@@ -178,11 +191,23 @@ struct FullscreenSwipe: ViewModifier {
       guard next != scene.interfaceOrientation, !limit.intersection(target).isEmpty else { continue }
       let id = ObjectIdentifier(scene)
       turning[id] = target
+      // Only a half turn keeps the size, so only then can the windows be turned back and round.
+      // Inner screen / iPad only: the resizable scene there is the one the lock turns without motion.
+      if screenKey(scene), let from = turns(scene.interfaceOrientation), let to = turns(next), (from - to + 4) % 4 == 2 {
+        spins[id] = step == 3 ? -1 : 1
+      }
+      if spins[id] != nil { dip(scene) }
       updateLock(scene)
+      // The jump comes about a tenth of a second later; if it does not, show the scene again.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak scene] in
+        guard spins.removeValue(forKey: id) != nil, let scene else { return }
+        reveal(scene, from: nil)
+      }
       // In case the turn never comes (the system's rotation lock): hold still again.
       DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak scene] in
         guard turning[id] == target else { return }
         turning[id] = nil
+        spins[id] = nil
         if let scene { updateLock(scene) }
       }
     }
@@ -196,8 +221,57 @@ struct FullscreenSwipe: ViewModifier {
       !target.intersection(UIInterfaceOrientationMask(rawValue: 1 << scene.interfaceOrientation.rawValue)).isEmpty
     {
       turning[id] = nil
+      // `willTransition` did not come: late, but still better than the jump.
+      if let spin = spins.removeValue(forKey: id) { reveal(scene, from: .pi * spin) }
     }
     updateLock(scene)
+  }
+  /// Let go of the lock, the scene jumps to the new direction with no turn of the system's, and
+  /// the jump shows a few frames before the app hears of it. Between the two directions of one
+  /// kind (landscape left and right, portrait and upside down) nothing changes size, so the
+  /// windows dim first (`dip`), the jump lands while they are dark, and they come back turned to
+  /// where they were and brought round (`reveal`), as the system turns them.
+  /// Called from the root view controller's `viewWillTransition`, the first the app hears.
+  static func willTransition(_ window: UIWindow) {
+    guard let scene = window.windowScene, let spin = spins.removeValue(forKey: ObjectIdentifier(scene)) else { return }
+    reveal(scene, from: .pi * spin)
+  }
+  private static func dip(_ scene: UIWindowScene) {
+    for window in scene.windows where !window.isHidden {
+      let dim = CABasicAnimation(keyPath: "opacity")
+      dim.fromValue = window.layer.presentation()?.opacity ?? 1
+      dim.toValue = 0
+      dim.duration = 0.08
+      dim.fillMode = .forwards
+      dim.isRemovedOnCompletion = false
+      window.layer.add(dim, forKey: "pili.dip")
+    }
+  }
+  /// `angle` nil only brings the windows back (no jump came).
+  private static func reveal(_ scene: UIWindowScene, from angle: Double?) {
+    let motion = !UIAccessibility.isReduceMotionEnabled
+    for window in scene.windows {
+      let dimmed = window.layer.animation(forKey: "pili.dip") != nil
+      let shown = window.layer.presentation()?.opacity ?? 1
+      window.layer.removeAnimation(forKey: "pili.dip")
+      guard !window.isHidden else { continue }
+      if dimmed {
+        let light = CABasicAnimation(keyPath: "opacity")
+        light.fromValue = shown
+        light.toValue = 1
+        light.duration = 0.25
+        light.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        window.layer.add(light, forKey: "pili.light")
+      }
+      if motion, let angle {
+        let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+        turn.fromValue = angle
+        turn.toValue = 0
+        turn.duration = 0.5
+        turn.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 0, 0.2, 1)
+        window.layer.add(turn, forKey: "pili.halfTurn")
+      }
+    }
   }
 }
 
@@ -209,6 +283,26 @@ struct FullscreenSwipe: ViewModifier {
     // The base class too, for covers and sheets presented later with classes not seen yet.
     patch(class: UIViewController.self)
     patch(class: type(of: controller))
+    patchTransition(class: type(of: controller))
+  }
+  private static var transitionPatched = Set<ObjectIdentifier>()
+  /// The root view controller hears of the turn first (`TheaterOrientation.willTransition`).
+  private static func patchTransition(class cls: AnyClass) {
+    guard transitionPatched.insert(ObjectIdentifier(cls)).inserted else { return }
+    let selector = #selector(UIViewController.viewWillTransition(to:with:))
+    guard let method = class_getInstanceMethod(cls, selector) else { return }
+    typealias Original = @convention(c) (AnyObject, Selector, CGSize, AnyObject) -> Void
+    let original = unsafeBitCast(method_getImplementation(method), to: Original.self)
+    let replacement: @convention(block) (UIViewController, CGSize, AnyObject) -> Void = { vc, size, coordinator in
+      MainActor.assumeIsolated {
+        if let window = vc.viewIfLoaded?.window, window.rootViewController === vc {
+          TheaterOrientation.willTransition(window)
+        }
+      }
+      original(vc, selector, size, coordinator)
+    }
+    class_replaceMethod(
+      cls, selector, imp_implementationWithBlock(replacement), method_getTypeEncoding(method))
   }
   private static func patch(class cls: AnyClass) {
     guard patched.insert(ObjectIdentifier(cls)).inserted else { return }
