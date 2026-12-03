@@ -27,7 +27,23 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
     addTarget(self, action: #selector(changed))
   }
 
-  @objc private func changed() { handle(self) }
+  /// Past the point where letting go goes back; the pulse comes once each time it gets there.
+  private var armed = false
+  @objc private func changed() {
+    switch state {
+    case .began:
+      armed = false
+      GestureFeedback.prepare(InterfaceInteraction.backHaptics)
+    case .changed:
+      if let host = view {
+        let now = BackSwipe.armed(distance: translation(in: host).x * inward, width: host.bounds.width)
+        if now, !armed { GestureFeedback.armed(InterfaceInteraction.backHaptics) }
+        armed = now
+      }
+    default: armed = false
+    }
+    handle(self)
+  }
 
   /// A finger that went down in the edge strip is still down.
   var tracking: Bool { start != nil && !stale }

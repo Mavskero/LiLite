@@ -9,6 +9,25 @@ import UIKit
     DispatchQueue.main.async { gate.nextTurn() }
   }
 }
+/// The pulse when a pull or an edge swipe reaches the point where letting go acts. Each has its
+/// own switch in 界面与手势, on unless turned off.
+@MainActor enum GestureFeedback {
+  private static var generator: UIImpactFeedbackGenerator?
+  static func enabled(_ key: String) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+  /// Called when a gesture starts, so the pulse comes without the engine's start-up delay.
+  static func prepare(_ key: String) {
+    guard enabled(key) else { return }
+    let g = generator ?? UIImpactFeedbackGenerator(style: .medium)
+    generator = g
+    g.prepare()
+  }
+  static func armed(_ key: String) {
+    guard enabled(key) else { return }
+    let g = generator ?? UIImpactFeedbackGenerator(style: .medium)
+    generator = g
+    g.impactOccurred()
+  }
+}
 extension View {
   func piliTapFeedback() -> some View {
     simultaneousGesture(TapGesture().onEnded { TouchFeedback.light() })

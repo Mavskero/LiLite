@@ -7,14 +7,16 @@ struct NativePullRefresh: ViewModifier {
   @MainActor static func repeatTab(on scroll:UIScrollView) -> Bool { PullMarker.Marker.repeatTab(on:scroll) }
   let refresh: @MainActor () async -> Void
   @AppStorage(InterfaceInteraction.displacement) private var preference = 20.0
+  @AppStorage(InterfaceInteraction.trigger) private var trigger = InterfaceInteraction.defaultTrigger
   @State private var model = PullState()
   func body(content: Content) -> some View {
     let height = InterfaceInteraction.distance(preference)
+    let threshold = InterfaceInteraction.refreshThreshold(trigger)
     content.scrollBounceBehavior(.always, axes: .vertical)
       .background {
         PullMarker(
-          repeatTab: { model.start(refresh) }, changed: { distance in model.drag(distance, height: height) },
-          released: { distance in model.release(distance, height: height, action: refresh) })
+          repeatTab: { model.start(refresh) }, changed: { distance in model.drag(distance, threshold: threshold) },
+          released: { distance in model.release(distance, threshold: threshold, action: refresh) })
       }
       .overlay(alignment: .top) {
         PullIndicator(model: model, height: height)
@@ -27,17 +29,24 @@ struct NativePullRefresh: ViewModifier {
     var working = false
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var stamp = UUID()
-    func drag(_ distance: Double, height: Double) {
+    @ObservationIgnored private var armed = false
+    func drag(_ distance: Double, threshold: Double) {
       guard !working else { return }
-      let next = min(1, max(0, distance / InterfaceInteraction.refreshThreshold(height)))
+      let next = min(1, max(0, distance / threshold))
+      if progress == 0, next > 0 { GestureFeedback.prepare(InterfaceInteraction.refreshHaptics) }
+      // One pulse each time the pull reaches the refresh point; backing off lets it pulse again.
+      let reached = distance >= threshold
+      if reached, !armed { GestureFeedback.armed(InterfaceInteraction.refreshHaptics) }
+      armed = reached
       if next == 0 || next == 1 || abs(next - progress) > 0.015 {
         if progress != next { progress = next }
       }
     }
-    func release(_ distance: Double, height: Double, action: @escaping @MainActor () async -> Void)
+    func release(_ distance: Double, threshold: Double, action: @escaping @MainActor () async -> Void)
     {
+      armed = false
       guard !working else { return }
-      if distance >= InterfaceInteraction.refreshThreshold(height) {
+      if distance >= threshold {
         start(action)
       } else {
         progress = 0

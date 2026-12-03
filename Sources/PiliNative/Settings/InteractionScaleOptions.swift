@@ -18,6 +18,9 @@ struct InteractionScaleOptions: View {
   @AppStorage(InterfaceInteraction.horizontal) private var threshold = 24.0
   @AppStorage(BackSwipe.key) private var backWidth = BackSwipe.defaultWidth
   @AppStorage(InterfaceInteraction.displacement) private var displacement = 20.0
+  @AppStorage(InterfaceInteraction.trigger) private var trigger = InterfaceInteraction.defaultTrigger
+  @AppStorage(InterfaceInteraction.refreshHaptics) private var refreshHaptics = true
+  @AppStorage(InterfaceInteraction.backHaptics) private var backHaptics = true
   @AppStorage(InterfaceInteraction.scale) private var scale = 1.0
   @AppStorage(MainColumnSwipe.key) private var swipeColumns = false
   @AppStorage(RotationLimit.compactKey) private var compactRotation = RotationLimit.free.rawValue
@@ -40,10 +43,12 @@ struct InteractionScaleOptions: View {
       Section {
         SettingSlider(title: "边缘侧滑宽度", value: $backWidth, range: BackSwipe.widths, step: 1) { $0.formatted() + " 点" }
           .settingAnchor("InteractionScaleOptions/边缘侧滑宽度")
+        Toggle("触感反馈", isOn: $backHaptics)
+          .settingAnchor("InteractionScaleOptions/侧滑返回触感反馈")
       } header: {
         Text("返回手势")
       } footer: {
-        Text("从屏幕任一侧边缘向内滑动以返回，与安卓返回手势一致：先收起键盘，再依次退出全屏、关闭图片与弹窗、返回上一页。")
+        Text("从屏幕任一侧边缘向内滑动以返回，与安卓返回手势一致：先收起键盘，再依次退出全屏、关闭图片与弹窗、返回上一页。开启触感反馈后，滑到松手即可返回的位置时震动一下。")
       }
       Section {
         SettingSlider(title: "起始距离", value: $threshold, range: 0...200, step: 1) { $0.formatted() + " 点" }
@@ -70,8 +75,14 @@ struct InteractionScaleOptions: View {
       Section {
         SettingSlider(title: "指示器高度", value: $displacement, range: 10...100, step: 10) { $0.formatted() + " 点" }
           .settingAnchor("InteractionScaleOptions/指示器高度")
+        SettingSlider(title: "触发距离", value: $trigger, range: InterfaceInteraction.triggers, step: 5) { $0.formatted() + " 点" }
+          .settingAnchor("InteractionScaleOptions/触发距离")
+        Toggle("触感反馈", isOn: $refreshHaptics)
+          .settingAnchor("InteractionScaleOptions/下拉刷新触感反馈")
       } header: {
         Text("下拉刷新")
+      } footer: {
+        Text("下拉超过触发距离后松手才会刷新，数值越大越不容易误触。开启触感反馈后，拉到刷新位时震动一下。")
       }.settingAnchor("InteractionScaleOptions/下拉刷新")
       Section {
         Button("恢复默认", role: .destructive) {
@@ -79,6 +90,9 @@ struct InteractionScaleOptions: View {
             threshold = 24
             backWidth = BackSwipe.defaultWidth
             displacement = 20
+            trigger = InterfaceInteraction.defaultTrigger
+            refreshHaptics = true
+            backHaptics = true
             proposed = 1; scale = 1
             swipeColumns = false
             compactRotation = RotationLimit.free.rawValue
