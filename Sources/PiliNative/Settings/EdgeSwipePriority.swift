@@ -9,14 +9,15 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
   enum Priority: Int { case presentation, navigation, page, fullscreen, keyboard }
 
   let priority: Priority
-  private let canStart: () -> Bool
+  /// Asked with the swipe's inward direction: 1 from the left edge, -1 from the right one.
+  private let canStart: (Double) -> Bool
   private let handle: (PriorityEdgePan) -> Void
   private(set) var inward = 1.0
   private(set) var start: CGPoint?
   /// The finger `start` belongs to.
   private weak var startTouch: UITouch?
 
-  init(priority: Priority, canStart: @escaping () -> Bool, handle: @escaping (PriorityEdgePan) -> Void) {
+  init(priority: Priority, canStart: @escaping (Double) -> Bool, handle: @escaping (PriorityEdgePan) -> Void) {
     self.priority = priority
     self.canStart = canStart
     self.handle = handle
@@ -78,7 +79,7 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
     if start != nil { return true }
     // The edge first: window-wide recognizers see every touch, and `canStart` can look around.
     let position = touch.location(in: host)
-    guard direction(at: position, in: host) != nil, canStart() else { return false }
+    guard let inward = direction(at: position, in: host), canStart(inward) else { return false }
     start = position
     startTouch = touch
     EdgeBackTouch.claim(self)
@@ -86,11 +87,11 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
   }
 
   func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-    guard let host = view, let start, canStart() else { return false }
+    guard let host = view, let start, let direction = direction(at: start, in: host),
+      canStart(direction) else { return false }
     let movement = translation(in: host)
     let directionSample = movement == .zero ? velocity(in: host) : movement
-    guard let direction = direction(at: start, in: host),
-      BackSwipe.isInward(x: directionSample.x, y: directionSample.y, direction: direction) else { return false }
+    guard BackSwipe.isInward(x: directionSample.x, y: directionSample.y, direction: direction) else { return false }
     inward = direction
     return true
   }
@@ -141,7 +142,7 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
     }
     guard objc_getAssociatedObject(nav, &key) == nil else { return }
     let back = NavigationEdgeBack(nav: nav)
-    let pan = PriorityEdgePan(priority: .navigation, canStart: { [weak back] in back?.pageToPop != nil },
+    let pan = PriorityEdgePan(priority: .navigation, canStart: { [weak back] _ in back?.pageToPop != nil },
       handle: { [weak back] in back?.drag($0) })
     nav.view.addGestureRecognizer(pan)
     objc_setAssociatedObject(nav, &key, back, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
@@ -206,6 +207,9 @@ struct PageEdgeAction: UIViewControllerRepresentable {
   var active = true
   var fullscreen = false
   var requiresPresentedOrPushed = false
+  /// Only swipes from this edge of the page (nil: either). The others are left to whatever is
+  /// under it, such as the navigation stack's own Back.
+  var edge: HorizontalEdge? = nil
   let action: () -> Void
 
   func makeUIViewController(context: Context) -> Probe { Probe() }
@@ -213,6 +217,7 @@ struct PageEdgeAction: UIViewControllerRepresentable {
     probe.action = active ? action : nil
     probe.fullscreen = fullscreen
     probe.requiresPresentedOrPushed = requiresPresentedOrPushed
+    probe.edge = edge
     probe.attach()
   }
   static func dismantleUIViewController(_ probe: Probe, coordinator: ()) { probe.detach() }
@@ -221,7 +226,16 @@ struct PageEdgeAction: UIViewControllerRepresentable {
     var action: (() -> Void)?
     var fullscreen = false
     var requiresPresentedOrPushed = false
+    var edge: HorizontalEdge?
     private var pan: PriorityEdgePan?
+
+    /// `inward` 1 is the left edge of the screen, -1 the right one.
+    private func accepts(_ inward: Double) -> Bool {
+      guard let edge else { return true }
+      let rtl = viewIfLoaded?.effectiveUserInterfaceLayoutDirection == .rightToLeft
+      let fromLeading = (inward > 0) != rtl
+      return fromLeading == (edge == .leading)
+    }
 
     /// Follows the window itself: appearance callbacks are not reliable for a representable
     /// (a disappear without the matching appear, during quick fullscreen / rotation changes, used
@@ -288,7 +302,7 @@ struct PageEdgeAction: UIViewControllerRepresentable {
       if pan?.view === host { return }
       detach()
       let swipe = PriorityEdgePan(priority: fullscreen ? .fullscreen : .page,
-        canStart: { [weak self] in self?.available == true },
+        canStart: { [weak self] inward in self?.available == true && self?.accepts(inward) == true },
         handle: { [weak self] pan in
           if pan.state == .ended, pan.completed { self?.action?() }
         })
@@ -372,11 +386,11 @@ struct PageEdgeAction: UIViewControllerRepresentable {
   static func install(on window: UIWindow) {
     guard objc_getAssociatedObject(window, &key) == nil else { return }
     let back = WindowEdgeBack(window: window)
-    let keyboard = PriorityEdgePan(priority: .keyboard, canStart: { [weak back] in back?.editing != nil },
+    let keyboard = PriorityEdgePan(priority: .keyboard, canStart: { [weak back] _ in back?.editing != nil },
       handle: { [weak back] pan in
         if pan.state == .ended, pan.completed { back?.editing?.resignFirstResponder() }
       })
-    let presented = PriorityEdgePan(priority: .presentation, canStart: { [weak back] in back?.step != nil },
+    let presented = PriorityEdgePan(priority: .presentation, canStart: { [weak back] _ in back?.step != nil },
       handle: { [weak back] pan in
         if pan.state == .ended, pan.completed { back?.goBack() }
       })

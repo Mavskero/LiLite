@@ -113,6 +113,7 @@ struct FullscreenSwipe: ViewModifier {
   /// owns, so their classes get the getter patched once, answering for the person's choice.
   static func updateLock(_ scene: UIWindowScene) {
     guard #available(iOS 26.0, *) else { return }
+    watchDevice()
     for window in scene.windows {
       var vc = window.rootViewController
       while let current = vc {
@@ -127,8 +128,76 @@ struct FullscreenSwipe: ViewModifier {
   /// nil leaves the view controller's own answer.
   static func lockWish(_ window: UIWindow?) -> Bool? {
     guard let window, let scene = window.windowScene, let limit = userLimit(window) else { return nil }
+    if turning[ObjectIdentifier(scene)] != nil { return false }
     let current = UIInterfaceOrientationMask(rawValue: 1 << scene.interfaceOrientation.rawValue)
     return !limit.intersection(current).isEmpty
+  }
+
+  /// A lock holds the one direction the scene faces, so landscape left could not turn to landscape
+  /// right. When the device itself turns toward another kept direction, the scene is let go until
+  /// it has followed (`sceneTurned`), then locked again; toward a direction left out it stays put.
+  private static var turning: [ObjectIdentifier: UIInterfaceOrientationMask] = [:]
+  /// Quarter turns between how the device is held and how a scene on that screen then faces, by
+  /// screen (outer / inner). The unfolded Duo's inner screen sits a quarter turn off the body the
+  /// device reports its direction for; learned each time a scene follows the device.
+  private static var offsets: [Bool: Int] = [:]
+  private static var watching = false
+  private static func watchDevice() {
+    guard !watching else { return }
+    watching = true
+    UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+    NotificationCenter.default.addObserver(
+      forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main
+    ) { _ in MainActor.assumeIsolated { deviceTurned() } }
+  }
+  /// Clockwise quarter turns from portrait.
+  private static func turns(_ device: UIDeviceOrientation) -> Int? {
+    switch device {
+    case .portrait: 0
+    case .landscapeRight: 1
+    case .portraitUpsideDown: 2
+    case .landscapeLeft: 3
+    default: nil
+    }
+  }
+  private static let interfaceTurns: [UIInterfaceOrientation] = [.portrait, .landscapeLeft, .portraitUpsideDown, .landscapeRight]
+  private static func turns(_ interface: UIInterfaceOrientation) -> Int? { interfaceTurns.firstIndex(of: interface) }
+  private static func screenKey(_ scene: UIWindowScene) -> Bool { WindowCanvas.isLarge(scene.screen.bounds.size) }
+  private static func learn(_ scene: UIWindowScene) {
+    guard let device = turns(UIDevice.current.orientation), let facing = turns(scene.interfaceOrientation) else { return }
+    offsets[screenKey(scene)] = (facing - device + 4) % 4
+  }
+  private static func deviceTurned() {
+    guard #available(iOS 26.0, *), let device = turns(UIDevice.current.orientation) else { return }
+    for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+      // The first report says how the device is held at launch, when the scene faced that way.
+      guard let offset = offsets[screenKey(scene)] else { learn(scene); continue }
+      guard let limit = userLimit(keyWindow(scene)) else { continue }
+      let next = interfaceTurns[(device + offset) % 4]
+      let target = UIInterfaceOrientationMask(rawValue: 1 << next.rawValue)
+      guard next != scene.interfaceOrientation, !limit.intersection(target).isEmpty else { continue }
+      let id = ObjectIdentifier(scene)
+      turning[id] = target
+      updateLock(scene)
+      // In case the turn never comes (the system's rotation lock): hold still again.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak scene] in
+        guard turning[id] == target else { return }
+        turning[id] = nil
+        if let scene { updateLock(scene) }
+      }
+    }
+  }
+  /// The scene changed direction or size: locks again once it faces where the device turned.
+  static func sceneTurned(_ scene: UIWindowScene, from previous: UIInterfaceOrientation) {
+    let id = ObjectIdentifier(scene)
+    // Turned with the device (not to a direction fullscreen asked for): how the two line up.
+    if scene.interfaceOrientation != previous, byScene[id] == nil { learn(scene) }
+    if let target = turning[id],
+      !target.intersection(UIInterfaceOrientationMask(rawValue: 1 << scene.interfaceOrientation.rawValue)).isEmpty
+    {
+      turning[id] = nil
+    }
+    updateLock(scene)
   }
 }
 

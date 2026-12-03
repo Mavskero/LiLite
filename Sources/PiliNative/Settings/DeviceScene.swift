@@ -18,7 +18,7 @@ import UIKit
     guard windowScene.effectiveGeometry.interfaceOrientation != previous.interfaceOrientation
       || windowScene.effectiveGeometry.coordinateSpace.bounds.size != previous.coordinateSpace.bounds.size
     else { return }
-    TheaterOrientation.updateLock(windowScene)
+    TheaterOrientation.sceneTurned(windowScene, from: previous.interfaceOrientation)
   }
 }
 

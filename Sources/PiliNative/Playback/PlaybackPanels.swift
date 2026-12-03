@@ -139,6 +139,9 @@ struct PlaybackPanels<Surface: View, Info: View, Replies: View>: View {
   @State private var replyPanels: [ReplyPanelItem] = []
   /// False while another page is pushed over this one, so stray threads open as pages there.
   @State private var onScreen = false
+  /// Side by side (the unfolded Duo, iPad, landscape) the threads stack in the right-hand column:
+  /// Back from that edge closes them one by one, from the player's edge it leaves the page.
+  @State private var panelsBeside = false
   /// Mirrors the player's controls, so our back / home buttons hide and show with them. A class
   /// read only by `PlayerPageHeaderButtons`: the controls toggle every few seconds and must not
   /// re-render this whole page each time.
@@ -188,7 +191,8 @@ struct PlaybackPanels<Surface: View, Info: View, Replies: View>: View {
       .overlay {
         if wide && galleryEnabled, let gallery { GalleryRailPanel(request: gallery) { self.gallery = nil } }
       }
-      .onChange(of: p.playerHeight, initial: true) { _, h in fold.limit = max(1, h - PanelFold.bar) }.onChange(of: wide && galleryEnabled) { _, show in if !show { gallery = nil } }
+      .onChange(of: p.playerHeight, initial: true) { _, h in fold.limit = max(1, h - PanelFold.bar) }
+      .onChange(of: p.mode == .side, initial: true) { _, beside in panelsBeside = beside }.onChange(of: wide && galleryEnabled) { _, show in if !show { gallery = nil } }
     }
     .onGeometryChange(for: PageFrame.self) { g in
       PageFrame(size: g.size, top: 0, bottom: g.safeAreaInsets.bottom)
@@ -224,9 +228,11 @@ struct PlaybackPanels<Surface: View, Info: View, Replies: View>: View {
       if chrome.shown != shown { chrome.shown = shown }
     }
     .background {
-      PageEdgeAction(active: gallery != nil || !replyPanels.isEmpty) {
-        if gallery != nil { gallery = nil }
-        else if !replyPanels.isEmpty { replyPanels.removeLast() }
+      PageEdgeAction(active: gallery != nil) { gallery = nil }.frame(width: 0, height: 0)
+    }
+    .background {
+      PageEdgeAction(active: gallery == nil && !replyPanels.isEmpty, edge: panelsBeside ? .trailing : nil) {
+        if !replyPanels.isEmpty { replyPanels.removeLast() }
       }.frame(width: 0, height: 0)
     }
     .onAppear { onScreen = true }
