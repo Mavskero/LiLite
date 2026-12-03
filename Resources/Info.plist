@@ -5,7 +5,7 @@
   <key>FirebaseAutomaticScreenReportingEnabled</key><false/>
   <key>GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_PERSONALIZATION_SIGNALS</key><false/>
   <key>CFBundleDisplayName</key><string>轻哩</string>
-  <key>CFBundleShortVersionString</key><string>1.0.26-mav.4</string>
+  <key>CFBundleShortVersionString</key><string>1.0.26-mav.5</string>
   <key>CFBundleVersion</key><string>43</string>
   <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
   <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>PiliPlus Native</string><key>CFBundleURLSchemes</key><array><string>piliplus</string><string>bilibili</string></array></dict></array>
