@@ -333,10 +333,29 @@ struct PageEdgeAction: UIViewControllerRepresentable {
   }
 }
 
+/// A percent-driven interaction that keeps a lift arriving before UIKit has started the
+/// transition (a quick flick): `finish` or `cancel` sent then is dropped, which left the pop
+/// waiting for a finger that had already gone, and the stack frozen.
+@MainActor final class LiftAwarePercentTransition: UIPercentDrivenInteractiveTransition {
+  private var started = false
+  private var pending: Bool?
+  override func startInteractiveTransition(_ context: UIViewControllerContextTransitioning) {
+    super.startInteractiveTransition(context)
+    started = true
+    guard let finish = pending else { return }
+    pending = nil
+    DispatchQueue.main.async { [self] in finish ? self.finish() : self.cancel() }
+  }
+  func end(finish: Bool) {
+    guard started else { pending = finish; return }
+    if finish { self.finish() } else { cancel() }
+  }
+}
+
 /// Supply the animator and its interaction only for this pop. SwiftUI continues receiving the
 /// navigation delegate callbacks that keep its stack in sync when the user finishes or cancels.
 @MainActor final class LeadingPopTransition: NSObject, UINavigationControllerDelegate {
-  private let interaction = UIPercentDrivenInteractiveTransition()
+  private let interaction = LiftAwarePercentTransition()
   private weak var original: UINavigationControllerDelegate?
   private var animator: UIViewControllerAnimatedTransitioning?
   /// Set for a page opened from a card: it goes back into the card under the finger (一镜到底),
@@ -349,8 +368,7 @@ struct PageEdgeAction: UIViewControllerRepresentable {
   }
   func end(finish: Bool, velocity: CGPoint) {
     if let zoom { zoom.end(finish: finish, velocity: velocity) }
-    else if finish { interaction.finish() }
-    else { interaction.cancel() }
+    else { interaction.end(finish: finish) }
   }
   /// Gives the navigation controller its own delegate back when the pop ended without us.
   func abandon(_ nav: UINavigationController) {

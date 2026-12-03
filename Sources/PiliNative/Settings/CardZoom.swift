@@ -727,7 +727,10 @@ private struct ZoomSpring {
     drag(dragged)
     if let lifted {
       self.lifted = nil
-      end(finish: lifted.finish, velocity: lifted.velocity)
+      // A flick can lift before UIKit starts the transition. Finished from inside this call, the
+      // fade into the card never called back, the transition never completed, and the stack took
+      // no push again (every card dead until relaunch): finish on the next turn instead.
+      DispatchQueue.main.async { [self] in end(finish: lifted.finish, velocity: lifted.velocity) }
     }
   }
 
@@ -934,6 +937,7 @@ private struct ZoomSpring {
       move.addCompletion { [self] _ in closed(scene, completed: false) }
       move.startAnimation()
       motion = move
+      settle(scene, completed: false, after: 0.6)
     }
   }
   /// Into the card from `start`, then the page melts into the card it has all but reached. The
@@ -946,12 +950,29 @@ private struct ZoomSpring {
     move.addAnimations { scene.apply(target) }
     move.startAnimation()
     motion = move
-    Self.fade(after: scene.source == nil ? 0 : delay, over: 0.17) {
+    let fadeDelay = scene.source == nil ? 0 : delay
+    settle(scene, completed: true, after: fadeDelay + 0.17)
+    Self.fade(after: fadeDelay, over: 0.17) {
       scene.stage.alpha = 0
       scene.shadow.alpha = 0
     } then: { [self] in
       if move.state == .active { move.stopAnimation(true) }
       closed(scene, completed: true)
+    }
+  }
+  /// Whatever becomes of the animations, the transition ends: one left open keeps the stack from
+  /// any other push or pop for good.
+  private func settle(_ scene: ZoomScene, completed: Bool, after delay: TimeInterval) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay + 0.6) { [weak self] in
+      guard let self, self.scene === scene else { return }
+      if let motion = self.motion, motion.state == .active { motion.stopAnimation(true) }
+      if completed {
+        scene.stage.alpha = 0
+        scene.shadow.alpha = 0
+      } else {
+        scene.apply(scene.open)
+      }
+      self.closed(scene, completed: completed)
     }
   }
   private func closed(_ scene: ZoomScene, completed: Bool) {
