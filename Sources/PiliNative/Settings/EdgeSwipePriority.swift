@@ -430,6 +430,8 @@ struct PageEdgeAction: UIViewControllerRepresentable {
       })
     window.addGestureRecognizer(keyboard)
     window.addGestureRecognizer(presented)
+    // A swipe that started outside the edge strip, or anywhere, never ends as a tap.
+    SwipeTapGuard.install(on: window)
     objc_setAssociatedObject(window, &key, back, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
 

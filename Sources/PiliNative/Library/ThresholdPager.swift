@@ -40,7 +40,7 @@ struct ThresholdPager<Page: View>: View {
         }
       }.frame(width: w, height: g.size.height).clipped().contentShape(Rectangle())
         .simultaneousGesture(
-          DragGesture(minimumDistance: max(1, min(12, threshold)), coordinateSpace: .local)
+          DragGesture(minimumDistance: max(1, min(12, threshold)), coordinateSpace: .local).notingSwipeTapGuard()
             .updating($touched) { _, state, _ in state = true }
             .onChanged { v in
               let x = v.translation.width
@@ -137,7 +137,7 @@ private struct SectionSwipe: ViewModifier {
   @State private var yielded = false
   func body(content: Content) -> some View {
     content.simultaneousGesture(
-      DragGesture(minimumDistance: max(1, min(12, threshold))).onChanged { _ in
+      DragGesture(minimumDistance: max(1, min(12, threshold))).notingSwipeTapGuard().onChanged { _ in
         if EdgeBackTouch.active { yielded = true }
       }.onEnded { v in
         defer { yielded = false }

@@ -353,7 +353,7 @@ struct CaptionLine: View {
       glyph.foregroundStyle(.white)
     }.padding(4).background(.black.opacity(opacity), in: RoundedRectangle(cornerRadius: 3))
       .gesture(
-        DragGesture().onChanged { v in
+        DragGesture().notingSwipeTapGuard().onChanged { v in
           guard interactive && drag else { return }
           if initial == nil { initial = b }
           b = max(0, min(200, ((initial ?? b) - v.translation.height).rounded()))

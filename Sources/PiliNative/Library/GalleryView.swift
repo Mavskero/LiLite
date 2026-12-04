@@ -194,7 +194,7 @@ struct GalleryViewer: View {
     _page = State(initialValue: min(max(0, index), max(0, photos.count - 1)))
   }
   private var swipeClose: some Gesture {
-    DragGesture(minimumDistance: 12)
+    DragGesture(minimumDistance: 12).notingSwipeTapGuard()
       .onChanged { v in
         let x = v.translation.width, y = v.translation.height
         if swiping == nil {
@@ -296,7 +296,7 @@ struct NativeGallery: View {
     _page = State(initialValue: min(max(0, index), max(0, photos.count - 1)))
   }
   private var swipeClose: some Gesture {
-    DragGesture(minimumDistance: 12)
+    DragGesture(minimumDistance: 12).notingSwipeTapGuard()
       .onChanged { v in
         let x = v.translation.width, y = v.translation.height
         if swiping == nil {

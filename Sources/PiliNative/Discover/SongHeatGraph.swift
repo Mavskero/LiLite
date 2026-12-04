@@ -22,7 +22,7 @@ struct SongHeatGraph: View {
             for n in points.indices.dropFirst() { path.addLine(to:pt(n)) }
             c.stroke(path,with:.color(.accentColor),lineWidth:2)
             let p = pt(i); c.fill(Path(ellipseIn:CGRect(x:p.x-4,y:p.y-4,width:8,height:8)),with:.color(.accentColor))
-          }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged { v in
+          }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).notingSwipeTapGuard().onChanged { v in
             index = Int((min(max(0,(v.location.x-6)/max(g.size.width-12,1)),1)*CGFloat(points.count-1)).rounded())
           })
         }.frame(height:120)

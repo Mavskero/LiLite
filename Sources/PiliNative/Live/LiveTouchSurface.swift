@@ -15,7 +15,7 @@ struct LiveTouchSurface: View {
     GeometryReader { g in
       Color.clear.contentShape(Rectangle())
         .onTapGesture(count:1,coordinateSpace:.local){ inspector?.select($0) }
-        .simultaneousGesture(DragGesture(minimumDistance:16).onChanged { v in
+        .simultaneousGesture(DragGesture(minimumDistance:16).notingSwipeTapGuard().onChanged { v in
           guard touch?.acceptsPan != false else{return}
           if axis == nil {
             axis = PlayerSlide.axis(v.translation, from: v.startLocation, size: g.size,

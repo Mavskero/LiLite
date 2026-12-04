@@ -188,7 +188,7 @@ struct FeedPanelHost<Panel: View, Content: View>: View {
           }
         }.contentShape(Rectangle())
           .simultaneousGesture(
-            DragGesture(minimumDistance: max(1,min(24,threshold))).onEnded { value in
+            DragGesture(minimumDistance: max(1,min(24,threshold))).notingSwipeTapGuard().onEnded { value in
               let dx = value.translation.width * (position.leading ? 1 : -1)
               let near =
                 position.leading

@@ -159,7 +159,7 @@ struct LiveChatFeed: View {
       }
       .scrollIndicators(.hidden)
       .defaultScrollAnchor(.bottom)
-      .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { drag in
+      .simultaneousGesture(DragGesture(minimumDistance: 12).notingSwipeTapGuard().onChanged { drag in
         if drag.translation.height > 12, !reading { reading = true; lastSeen = lines.last?.id }
       })
       .overlay(alignment: .bottomLeading) {

@@ -193,7 +193,7 @@ struct DynamicCrop: View {
       .contentShape(Rectangle())
       .position(x: pos.x * size.width, y: pos.y * size.height)
       .gesture(
-        DragGesture(minimumDistance: 0, coordinateSpace: .named("dynamic.crop")).onChanged { p in
+        DragGesture(minimumDistance: 0, coordinateSpace: .named("dynamic.crop")).notingSwipeTapGuard().onChanged { p in
           let x = p.location.x / size.width
           let y = p.location.y / size.height
           if start {

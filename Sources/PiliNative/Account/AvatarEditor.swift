@@ -133,7 +133,7 @@ struct AvatarEditor: View {
     .frame(width: stage, height: stage)
   }
   private func drag(_ photo: UIImage) -> some Gesture {
-    DragGesture(minimumDistance: 1)
+    DragGesture(minimumDistance: 1).notingSwipeTapGuard()
       .onChanged { g in
         let start = dragStart ?? (horizontal, vertical)
         dragStart = start

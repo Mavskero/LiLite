@@ -112,7 +112,7 @@ private struct GestureCanvas:View{
             }
           )
           .simultaneousGesture(
-            DragGesture(minimumDistance: 1).updating($dragging) { _, active, _ in active = true }.onChanged { v in
+            DragGesture(minimumDistance: 1).notingSwipeTapGuard().updating($dragging) { _, active, _ in active = true }.onChanged { v in
               guard model.ready else { return }
               guard viewportTouch?.acceptsPan != false else {
                 finishSlide()

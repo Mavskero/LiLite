@@ -625,7 +625,7 @@ struct LivePlayer: View {
       }
       .listStyle(.plain)
       .simultaneousGesture(
-        DragGesture(minimumDistance: 16).onChanged { drag in
+        DragGesture(minimumDistance: 16).notingSwipeTapGuard().onChanged { drag in
           if drag.translation.height > 16 { readingOlder = true }
         }
       )

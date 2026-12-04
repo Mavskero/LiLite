@@ -31,7 +31,7 @@ struct FullscreenSwipe: ViewModifier {
   func body(content: Content) -> some View {
     GeometryReader { g in
       content.simultaneousGesture(
-        DragGesture(minimumDistance: 18).onEnded { v in
+        DragGesture(minimumDistance: 18).notingSwipeTapGuard().onEnded { v in
           if enabled && swipe
             && FullscreenMode.swipe(
               fullscreen: fullscreen, reverse: reverse, x: v.startLocation.x, width: g.size.width,

@@ -142,7 +142,7 @@ private struct ReplyPanelDrag: ViewModifier {
       }
       .offset(x: drag, y: pull)
       .simultaneousGesture(
-        DragGesture(minimumDistance: 12, coordinateSpace: .named(Self.space))
+        DragGesture(minimumDistance: 12, coordinateSpace: .named(Self.space)).notingSwipeTapGuard()
           .updating($touching) { _, state, _ in state = true }
           .onChanged { g in
             let w = g.translation.width, h = g.translation.height

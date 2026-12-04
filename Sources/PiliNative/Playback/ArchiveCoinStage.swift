@@ -24,7 +24,7 @@ struct ArchiveCoinStage:View {
         }
       }.frame(maxWidth:.infinity,minHeight:86)
     }.contentShape(Rectangle())
-      .gesture(DragGesture(minimumDistance:22).onEnded{v in
+      .gesture(DragGesture(minimumDistance:22).notingSwipeTapGuard().onEnded{v in
         guard started==nil else{return}
         let x=v.translation.width,y=v.translation.height
         if abs(x)>abs(y){choose(x<0 ? 2:1)}else if y < -24{pay()}

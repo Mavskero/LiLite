@@ -178,7 +178,7 @@ struct ViewportSeekBar: View {
         }
       }.contentShape(Rectangle())
         .gesture(
-          DragGesture(minimumDistance: 0).onChanged { v in
+          DragGesture(minimumDistance: 0).notingSwipeTapGuard().onChanged { v in
             guard clock.duration > 0, !yielded else { return }
             if EdgeBackTouch.active {
               yielded = true
