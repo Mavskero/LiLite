@@ -93,7 +93,11 @@ InteractionScaleOptions/横向滑动
 InteractionScaleOptions/比例
 InteractionScaleOptions/界面缩放
 InteractionScaleOptions/起始距离
-InteractionScaleOptions/边缘侧滑宽度
+InteractionScaleOptions/返回触发距离
+InteractionScaleOptions/内屏右侧侧滑宽度
+InteractionScaleOptions/内屏左侧侧滑宽度
+InteractionScaleOptions/外屏右侧侧滑宽度
+InteractionScaleOptions/外屏左侧侧滑宽度
 LiveCDNSettings/HTTPS 地址或主机名
 LiveCDNSettings/使用直播间默认线路
 MediaBufferSettings/点播缓冲（MB）

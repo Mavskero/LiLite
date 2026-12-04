@@ -24,28 +24,70 @@ enum InterfaceInteraction {
 }
 
 enum BackSwipe {
+  /// The single width every edge used before widths were per edge and screen. It stays the
+  /// base the per-edge defaults start from, and the field older backups restore.
   static let key = "gesture.backEdgeWidth"
   static let defaultWidth = 28.0
   static let widths: ClosedRange<Double> = 8...96
 
-  /// A swipe goes inward from either edge. Reserve at most a quarter of a narrow pane per side.
-  static func direction(from x: Double, width: Double, setting: Double) -> Double? {
+  static func widthKey(_ screen: EdgeBackScreen, _ side: EdgeBackSide) -> String {
+    "gesture.backEdgeWidth.\(screen.rawValue).\(side.rawValue)"
+  }
+  static let widthKeys: [String] = EdgeBackScreen.allCases.flatMap { screen in
+    EdgeBackSide.allCases.map { widthKey(screen, $0) }
+  }
+  static func clamped(_ value: Double) -> Double {
+    InterfaceInteraction.bounded(value, within: widths, fallback: defaultWidth)
+  }
+  static func defaultWidth(_ screen: EdgeBackScreen, _ side: EdgeBackSide, _ d: UserDefaults = .standard) -> Double {
+    let base = (d.object(forKey: key) as? NSNumber)?.doubleValue ?? defaultWidth
+    return EdgeBackWidths.defaultWidth(screen, side, base: clamped(base), clamp: clamped)
+  }
+  static func width(_ screen: EdgeBackScreen, _ side: EdgeBackSide, _ d: UserDefaults = .standard) -> Double {
+    guard let stored = (d.object(forKey: widthKey(screen, side)) as? NSNumber)?.doubleValue else {
+      return defaultWidth(screen, side, d)
+    }
+    return clamped(stored)
+  }
+  static func resetWidths(_ d: UserDefaults = .standard) {
+    widthKeys.forEach(d.removeObject(forKey:))
+  }
+
+  /// A swipe goes inward from either edge, each with its own strip. Reserve at most a quarter of
+  /// a narrow pane per side.
+  static func direction(from x: Double, width: Double, left: Double, right: Double) -> Double? {
     guard width.isFinite, width > 0, (0...width).contains(x) else { return nil }
-    let edge = min(width / 4, InterfaceInteraction.bounded(setting, within: widths, fallback: defaultWidth))
-    if x <= edge { return 1 }
-    if x >= width - edge { return -1 }
+    if x <= min(width / 4, clamped(left)) { return 1 }
+    if x >= width - min(width / 4, clamped(right)) { return -1 }
     return nil
+  }
+  static func direction(from x: Double, width: Double, setting: Double) -> Double? {
+    direction(from: x, width: width, left: setting, right: setting)
   }
 
   static func isInward(x: Double, y: Double, direction: Double) -> Bool {
     x * direction > 1.75 * abs(y)
   }
 
-  /// Far enough that letting go goes back, whatever the speed: where the feedback pulse lands.
-  static func armed(distance: Double, width: Double) -> Bool { distance >= min(100, width / 4) }
+  /// How far the finger travels inward before letting go goes back. 75 is 0.75 of the old fixed
+  /// 100; a narrow pane needs proportionally less (a quarter of its width at 100).
+  static let triggerKey = "gesture.backTrigger", triggers: ClosedRange<Double> = 30...200, defaultTrigger = 75.0
+  static var trigger: Double {
+    InterfaceInteraction.bounded((UserDefaults.standard.object(forKey: triggerKey) as? NSNumber)?.doubleValue
+      ?? defaultTrigger, within: triggers, fallback: defaultTrigger)
+  }
+  static func threshold(width: Double, trigger: Double = defaultTrigger) -> Double {
+    min(trigger, width * trigger / 400)
+  }
 
-  static func completes(distance: Double, speed: Double, width: Double) -> Bool {
-    (distance >= min(100, width / 4) && speed > -200) || (distance >= 24 && speed > 500)
+  /// Far enough that letting go goes back, whatever the speed: where the feedback pulse lands.
+  static func armed(distance: Double, width: Double, trigger: Double = defaultTrigger) -> Bool {
+    distance >= threshold(width: width, trigger: trigger)
+  }
+
+  static func completes(distance: Double, speed: Double, width: Double, trigger: Double = defaultTrigger) -> Bool {
+    (distance >= threshold(width: width, trigger: trigger) && speed > -200)
+      || (distance >= min(24, trigger) && speed > 500)
   }
 }
 

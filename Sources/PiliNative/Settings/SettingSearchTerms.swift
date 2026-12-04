@@ -38,7 +38,11 @@ GallerySettings/长按缩略图显示菜单	enableImgMenu 长按/右键显示图
 GallerySettings/预览实况照片	enableLivePhoto 开启则以视频形式预览 Live Photo，否则预览静态图片 预览 Live Photo	images.live	true
 InteractionScaleOptions/指示器高度	refreshDisplacement 刷新指示器高度 当前指示器高度:  , 刷新滑动距离	list.refreshDisplacement	20.0
 InteractionScaleOptions/起始距离	touchSlopH 当前:「 」，系统默认值 横向滑动阈值	gesture.horizontalThreshold	24.0
-InteractionScaleOptions/边缘侧滑宽度	返回手势触发区域	gesture.backEdgeWidth	28.0
+InteractionScaleOptions/外屏左侧侧滑宽度	边缘侧滑宽度 返回手势触发区域 外屏 左侧 iPhone Duo 保护壳	gesture.backEdgeWidth.outer.left	28.0
+InteractionScaleOptions/外屏右侧侧滑宽度	边缘侧滑宽度 返回手势触发区域 外屏 右侧 iPhone Duo 保护壳	gesture.backEdgeWidth.outer.right	28.0
+InteractionScaleOptions/内屏左侧侧滑宽度	边缘侧滑宽度 返回手势触发区域 内屏 左侧 iPhone Duo 保护壳	gesture.backEdgeWidth.inner.left	39.0
+InteractionScaleOptions/返回触发距离	侧滑返回 松手返回距离 灵敏度 返回手势	gesture.backTrigger	75.0
+InteractionScaleOptions/内屏右侧侧滑宽度	边缘侧滑宽度 返回手势触发区域 内屏 右侧 iPhone Duo 保护壳	gesture.backEdgeWidth.inner.right	28.0
 MediaProfilePanel/直播	liveQualityCellular 当前画质 蜂窝网络直播默认画质 liveQuality 直播默认画质
 MediaProfilePanel/音质	defaultAudioQaCellular 当前音质 蜂窝网络音质 defaultAudioQa 默认音质
 MotionSettings/卡片展开	一镜到底 缩放转场 系统缩放

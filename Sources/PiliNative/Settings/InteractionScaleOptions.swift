@@ -16,7 +16,11 @@ struct PlaybackEntryOptions: View {
 }
 struct InteractionScaleOptions: View {
   @AppStorage(InterfaceInteraction.horizontal) private var threshold = 24.0
-  @AppStorage(BackSwipe.key) private var backWidth = BackSwipe.defaultWidth
+  @AppStorage(BackSwipe.widthKey(.outer, .left)) private var outerLeft = BackSwipe.defaultWidth(.outer, .left)
+  @AppStorage(BackSwipe.widthKey(.outer, .right)) private var outerRight = BackSwipe.defaultWidth(.outer, .right)
+  @AppStorage(BackSwipe.widthKey(.inner, .left)) private var innerLeft = BackSwipe.defaultWidth(.inner, .left)
+  @AppStorage(BackSwipe.widthKey(.inner, .right)) private var innerRight = BackSwipe.defaultWidth(.inner, .right)
+  @AppStorage(BackSwipe.triggerKey) private var backTrigger = BackSwipe.defaultTrigger
   @AppStorage(InterfaceInteraction.displacement) private var displacement = 20.0
   @AppStorage(InterfaceInteraction.trigger) private var trigger = InterfaceInteraction.defaultTrigger
   @AppStorage(InterfaceInteraction.refreshHaptics) private var refreshHaptics = true
@@ -41,14 +45,22 @@ struct InteractionScaleOptions: View {
         Text("缩放整个界面的元素大小，点“应用缩放”后生效。")
       }.settingAnchor("InteractionScaleOptions/界面缩放")
       Section {
-        SettingSlider(title: "边缘侧滑宽度", value: $backWidth, range: BackSwipe.widths, step: 1) { $0.formatted() + " 点" }
-          .settingAnchor("InteractionScaleOptions/边缘侧滑宽度")
+        EdgeWidthSlider(screen: .outer, side: .left, value: $outerLeft, range: BackSwipe.widths)
+          .settingAnchor("InteractionScaleOptions/外屏左侧侧滑宽度")
+        EdgeWidthSlider(screen: .outer, side: .right, value: $outerRight, range: BackSwipe.widths)
+          .settingAnchor("InteractionScaleOptions/外屏右侧侧滑宽度")
+        EdgeWidthSlider(screen: .inner, side: .left, value: $innerLeft, range: BackSwipe.widths)
+          .settingAnchor("InteractionScaleOptions/内屏左侧侧滑宽度")
+        EdgeWidthSlider(screen: .inner, side: .right, value: $innerRight, range: BackSwipe.widths)
+          .settingAnchor("InteractionScaleOptions/内屏右侧侧滑宽度")
+        SettingSlider(title: "返回触发距离", value: $backTrigger, range: BackSwipe.triggers, step: 1) { $0.formatted() + " 点" }
+          .settingAnchor("InteractionScaleOptions/返回触发距离")
         Toggle("触感反馈", isOn: $backHaptics)
           .settingAnchor("InteractionScaleOptions/侧滑返回触感反馈")
       } header: {
         Text("返回手势")
       } footer: {
-        Text("从屏幕任一侧边缘向内滑动以返回，与安卓返回手势一致：先收起键盘，再依次退出全屏、关闭图片与弹窗、返回上一页。开启触感反馈后，滑到松手即可返回的位置时震动一下。")
+        Text("从屏幕任一侧边缘向内滑动以返回，与安卓返回手势一致：先收起键盘，再依次退出全屏、关闭图片与弹窗、返回上一页。开启触感反馈后，滑到松手即可返回的位置时震动一下。\n\n侧滑区域宽度按左右、内外屏分开设置（内屏指 iPhone Duo 展开后的大屏，iPad 也用这一组）；内屏左侧默认宽 40%，留出保护壳边框。拖动滑杆时屏幕边缘会显示一层半透明区域，就是当前的感应宽度。返回触发距离是手指向内滑多远松手才返回（窄窗格按比例缩短）。")
       }
       Section {
         SettingSlider(title: "起始距离", value: $threshold, range: 0...200, step: 1) { $0.formatted() + " 点" }
@@ -88,7 +100,12 @@ struct InteractionScaleOptions: View {
         Button("恢复默认", role: .destructive) {
           withAnimation {
             threshold = 24
-            backWidth = BackSwipe.defaultWidth
+            BackSwipe.resetWidths()
+            outerLeft = BackSwipe.defaultWidth(.outer, .left)
+            outerRight = BackSwipe.defaultWidth(.outer, .right)
+            innerLeft = BackSwipe.defaultWidth(.inner, .left)
+            innerRight = BackSwipe.defaultWidth(.inner, .right)
+            backTrigger = BackSwipe.defaultTrigger
             displacement = 20
             trigger = InterfaceInteraction.defaultTrigger
             refreshHaptics = true

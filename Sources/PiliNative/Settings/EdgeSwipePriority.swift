@@ -36,7 +36,8 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
       GestureFeedback.prepare(InterfaceInteraction.backHaptics)
     case .changed:
       if let host = view {
-        let now = BackSwipe.armed(distance: translation(in: host).x * inward, width: host.bounds.width)
+        let now = BackSwipe.armed(distance: translation(in: host).x * inward, width: host.bounds.width,
+          trigger: BackSwipe.trigger)
         if now, !armed { GestureFeedback.armed(InterfaceInteraction.backHaptics) }
         armed = now
       }
@@ -72,9 +73,9 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
   }
 
   private func direction(at point: CGPoint, in host: UIView) -> Double? {
-    let setting = (UserDefaults.standard.object(forKey: BackSwipe.key) as? NSNumber)?.doubleValue
-      ?? BackSwipe.defaultWidth
-    return BackSwipe.direction(from: point.x - host.bounds.minX, width: host.bounds.width, setting: setting)
+    let screen = EdgeBackScreen.of(host as? UIWindow ?? host.window)
+    return BackSwipe.direction(from: point.x - host.bounds.minX, width: host.bounds.width,
+      left: BackSwipe.width(screen, .left), right: BackSwipe.width(screen, .right))
   }
 
   func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -125,7 +126,7 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
   var completed: Bool {
     guard let host = view else { return false }
     return BackSwipe.completes(distance: translation(in: host).x * inward,
-      speed: velocity(in: host).x * inward, width: host.bounds.width)
+      speed: velocity(in: host).x * inward, width: host.bounds.width, trigger: BackSwipe.trigger)
   }
 }
 
@@ -497,5 +498,209 @@ extension UIResponder {
     foundFirstResponder = nil
     UIApplication.shared.sendAction(#selector(piliCaptureFirstResponder(_:)), to: nil, from: nil, for: nil)
     return foundFirstResponder
+  }
+}
+
+// MARK: - Strip width per edge and screen
+
+/// The screen a window is on. The iPhone Duo's inner screen (and an iPad) is
+/// at least 600 pt on its short side; the outer screen and every other iPhone
+/// are narrower.
+enum EdgeBackScreen: String, CaseIterable, Identifiable, Sendable {
+  case outer, inner
+  var id: String { rawValue }
+  var title: String { self == .outer ? "外屏" : "内屏" }
+
+  static func of(size: CGSize) -> Self {
+    min(size.width, size.height) >= 600 ? .inner : .outer
+  }
+
+  @MainActor static func of(_ window: UIWindow?) -> Self {
+    guard let window else { return .outer }
+    return of(size: window.windowScene?.screen.bounds.size ?? window.bounds.size)
+  }
+}
+
+enum EdgeBackSide: String, CaseIterable, Identifiable, Sendable {
+  case left, right
+  var id: String { rawValue }
+  var title: String { self == .left ? "左侧" : "右侧" }
+}
+
+enum EdgeBackWidths {
+  /// On the inner screen the case's raised rim runs along the left edge, so
+  /// its strip starts 40% wider than the others.
+  static let innerLeftFactor = 1.4
+
+  /// `base` is the width the app used for every edge before (or the one the
+  /// person had set); three edges keep it, the inner screen's left one grows.
+  static func defaultWidth(_ screen: EdgeBackScreen, _ side: EdgeBackSide, base: Double,
+              clamp: (Double) -> Double = { $0 }) -> Double {
+    guard screen == .inner, side == .left else { return clamp(base) }
+    return clamp((base * innerLeftFactor).rounded())
+  }
+}
+
+/// While a width slider moves: a see-through band along that edge of the
+/// window, exactly as wide as the strip, so the width is judged on the screen
+/// itself.
+@MainActor enum EdgeWidthPreview {
+  private static weak var band: EdgeWidthBandView?
+  private static var hideWork: DispatchWorkItem?
+
+  static func show(side: EdgeBackSide, width: CGFloat, text: String) {
+    hideWork?.cancel()
+    hideWork = nil
+    guard let window = keyWindow() else { return }
+    let view: EdgeWidthBandView
+    if let band, band.superview === window {
+      view = band
+    } else {
+      band?.removeFromSuperview()
+      view = EdgeWidthBandView(frame: window.bounds)
+      view.alpha = 0
+      window.addSubview(view)
+      band = view
+      UIView.animate(withDuration: 0.15) { view.alpha = 1 }
+    }
+    window.bringSubviewToFront(view)
+    view.update(side: side, width: width, text: text)
+  }
+
+  /// Fades the band out after `delay`, unless it is shown again first.
+  static func hide(after delay: TimeInterval = 0.6) {
+    hideWork?.cancel()
+    let work = DispatchWorkItem { MainActor.assumeIsolated { fade() } }
+    hideWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+  }
+
+  /// Shown for a moment: a step from VoiceOver or a reset.
+  static func flash(side: EdgeBackSide, width: CGFloat, text: String) {
+    show(side: side, width: width, text: text)
+    hide(after: 1)
+  }
+
+  /// What the band's label says: the edge, its width, and a note when the
+  /// slider is for the other screen (the band then only shows the size).
+  static func label(screen: EdgeBackScreen, side: EdgeBackSide, width: Double) -> String {
+    var text = "\(screen.title)\(side.title) \(Int(width.rounded())) pt"
+    if let window = keyWindow(), EdgeBackScreen.of(window) != screen {
+      text += " · 当前在\(EdgeBackScreen.of(window).title)"
+    }
+    return text
+  }
+
+  private static func fade() {
+    hideWork = nil
+    guard let view = band else { return }
+    band = nil
+    UIView.animate(withDuration: 0.25, animations: { view.alpha = 0 }) { _ in view.removeFromSuperview() }
+  }
+
+  private static func keyWindow() -> UIWindow? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let active = scenes.filter { $0.activationState == .foregroundActive }
+    return (active + scenes).lazy.flatMap(\.windows).first(where: \.isKeyWindow)
+      ?? active.first?.windows.first
+  }
+}
+
+private final class EdgeWidthBandView: UIView {
+  private let fill = UIView()
+  private let line = UIView()
+  private let label = UILabel()
+  private let pill = UIView()
+  private var side: EdgeBackSide = .left
+  private var width: CGFloat = 0
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    isUserInteractionEnabled = false
+    accessibilityElementsHidden = true
+    pill.backgroundColor = UIColor.black.withAlphaComponent(0.72)
+    pill.layer.cornerRadius = 10
+    label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+    label.textColor = .white
+    [fill, line, pill].forEach(addSubview)
+    pill.addSubview(label)
+    tintColorDidChange()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  override func tintColorDidChange() {
+    super.tintColorDidChange()
+    fill.backgroundColor = tintColor.withAlphaComponent(0.3)
+    line.backgroundColor = tintColor.withAlphaComponent(0.95)
+  }
+
+  func update(side: EdgeBackSide, width: CGFloat, text: String) {
+    self.side = side
+    self.width = width
+    label.text = text
+    setNeedsLayout()
+    layoutIfNeeded()
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let strip = min(max(0, width), bounds.width)
+    let left = side == .left
+    fill.frame = CGRect(x: left ? 0 : bounds.width - strip, y: 0, width: strip, height: bounds.height)
+    line.frame = CGRect(x: left ? strip - 1 : bounds.width - strip - 1, y: 0, width: 2, height: bounds.height)
+    let size = label.sizeThatFits(CGSize(width: bounds.width, height: 40))
+    let pillSize = CGSize(width: size.width + 20, height: size.height + 10)
+    let x = left ? strip + 10 : bounds.width - strip - 10 - pillSize.width
+    pill.frame = CGRect(origin: CGPoint(x: x, y: (bounds.height - pillSize.height) / 2), size: pillSize)
+    label.frame = pill.bounds.insetBy(dx: 10, dy: 5)
+  }
+}
+
+/// The width slider for one edge of one screen. Moving it shows the band.
+struct EdgeWidthSlider: View {
+  let screen: EdgeBackScreen
+  let side: EdgeBackSide
+  @Binding var value: Double
+  let range: ClosedRange<Double>
+  var step: Double = 1
+  @State private var editing = false
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        Text("\(screen.title)\(side.title)")
+        Spacer(minLength: 8)
+        Text("\(Int(value.rounded())) pt")
+          .foregroundStyle(.secondary)
+          .monospacedDigit()
+      }
+      Slider(value: tracked, in: range, step: step) { isEditing in
+        editing = isEditing
+        if isEditing { preview() } else { EdgeWidthPreview.hide() }
+      }
+      .accessibilityLabel("\(screen.title)\(side.title)侧滑宽度")
+      .accessibilityValue("\(Int(value.rounded())) 点")
+    }
+    .onDisappear { EdgeWidthPreview.hide(after: 0) }
+  }
+
+  private var tracked: Binding<Double> {
+    Binding(get: { value }, set: { next in
+      value = next
+      if editing { preview() } else { flash() }
+    })
+  }
+
+  private func preview() {
+    EdgeWidthPreview.show(side: side, width: value,
+               text: EdgeWidthPreview.label(screen: screen, side: side, width: value))
+  }
+
+  private func flash() {
+    EdgeWidthPreview.flash(side: side, width: value,
+               text: EdgeWidthPreview.label(screen: screen, side: side, width: value))
   }
 }
