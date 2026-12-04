@@ -178,7 +178,9 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
     guard let nav, nav.viewControllers.count > 1, let top = nav.topViewController,
       nav.visibleViewController === top, !top.navigationItem.hidesBackButton,
       nav.presentedViewController == nil, top.presentedViewController == nil,
-      nav.transitionCoordinator == nil, driver == nil, !CardZoom.busy else { return nil }
+      nav.transitionCoordinator == nil, driver == nil else { return nil }
+    // A page still growing out of its card can be swiped back at once: its push is already
+    // over for UIKit, and the way back takes the page where it stands (`CardZoomTransition`).
     return top
   }
 

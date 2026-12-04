@@ -77,6 +77,10 @@ struct RetainedDeck<Choice:Hashable,Content:View>:View {
   /// than in the frames that finish the swipe.
   @State private var center:Choice?
   @State private var pageWidth: CGFloat = 0
+  /// No finger and no scroll animation on the pager, and the last request to put it back on a
+  /// page (`settleIfBetween`).
+  @State private var resting = true
+  @State private var settleRequest = 0
   init(choices:[Choice], selection:Binding<Choice>, swipe:Bool=true, progress:Binding<CGFloat>?=nil,
        viewport: CGSize? = nil, onProgress:((CGFloat)->Void)?=nil,
        @ViewBuilder content:@escaping (Choice)->Content) {
@@ -101,6 +105,30 @@ struct RetainedDeck<Choice:Hashable,Content:View>:View {
     guard swipe, let i=choices.firstIndex(of:center ?? selection), let j=choices.firstIndex(of:key) else{return false}
     return abs(i-j)==1
   }
+  /// Back onto the selected page after a change of width. On the next turn: scrolled from inside
+  /// the change, it landed by the old width, and a width that came straight back (the page
+  /// returning under a swipe that took over its opening, 867 → 863 → 867) left the channel a
+  /// page count times the difference to one side.
+  private func realign(_ proxy: ScrollViewProxy) {
+    DispatchQueue.main.async {
+      var still = Transaction(); still.disablesAnimations = true
+      withTransaction(still) { proxy.scrollTo(selection, anchor: .leading) }
+    }
+  }
+  /// A pager at rest lies on a page. Left between two (a width that changed and came back while
+  /// the page sat under an animated transition: the offset kept moving to where the passing
+  /// width put the page, 1726 / 867 = 1.991 pages), it goes onto the selected one once it has
+  /// been still a moment.
+  private func settleIfBetween(_ position: CGFloat, _ proxy: ScrollViewProxy) {
+    guard resting, abs(position - position.rounded()) > 0.002 else { return }
+    settleRequest += 1
+    let request = settleRequest
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+      guard request == settleRequest, resting else { return }
+      var still = Transaction(); still.disablesAnimations = true
+      withTransaction(still) { proxy.scrollTo(selection, anchor: .leading) }
+    }
+  }
   var body:some View {
     Group {
       if swipe {
@@ -121,8 +149,12 @@ struct RetainedDeck<Choice:Hashable,Content:View>:View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
           defer { pageWidth = width }
           guard pageWidth > 0, abs(pageWidth - width) > 0.5 else { return }
-          var still = Transaction(); still.disablesAnimations = true
-          withTransaction(still) { proxy.scrollTo(selection, anchor: .leading) }
+          realign(proxy)
+        }
+        // The pages take the given viewport's width, which can change on its own as well.
+        .onChange(of: viewport?.width) { old, new in
+          guard let old, let new, abs(old - new) > 0.5 else { return }
+          realign(proxy)
         }
         .scrollIndicators(.hidden)
         .scrollTargetBehavior(.paging)
@@ -131,12 +163,14 @@ struct RetainedDeck<Choice:Hashable,Content:View>:View {
         .piliOnScrollGeometryChange(for: CGFloat.self) { g in
           g.containerSize.width > 0 ? g.contentOffset.x / g.containerSize.width : 0
         } action: { _, value in
+          settleIfBetween(value, proxy)
           onProgress?(min(max(0, value), CGFloat(max(0, choices.count - 1))))
         }
         .onAppear { if scrolled == nil { scrolled = selection } }
         // Commit only once the pager rests, so a tapped jump across several pages does not
         // feed intermediate pages back into the selection mid-animation.
         .piliOnScrollPhaseChange { _, phase, _ in
+          resting = phase == .idle
           if phase == .idle, let value = scrolled, value != selection { selection = value }
         }
         .onChange(of: selection) { _, value in
