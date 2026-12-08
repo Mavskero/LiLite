@@ -35,10 +35,9 @@ import SwiftUI
   }
   @AppStorage("appearance") private var appearance = "system"
   private func badge(_ tab: MainTab) -> Text? {
-    let m = tab == .mine
-    if !m && tab != .dynamics { return nil }
+    guard tab == .dynamics else { return nil }
     return UnreadTotals.label(
-      indicators.count(for: accounts.state.active, messages: m), mode: m ? msgBadge : dynBadge
+      indicators.count(for: accounts.state.active, messages: false), mode: dynBadge
     ).map { Text(verbatim: $0) }
   }
   var body: some Scene {
@@ -63,6 +62,7 @@ import SwiftUI
         .task(
           id: [
             accounts.state.active ?? "", String(phase == .active), active.rawValue,
+            String(layout.tabs.contains(.home)),
             String(layout.tabs.contains(.dynamics)), String(visibleMask), String(dynBadge),
             String(msgBadge),
             String(periodic), String(minutes), String(badgeRevision),
@@ -70,7 +70,7 @@ import SwiftUI
         ) {
           await indicators.track(
             uid: accounts.state.active, active: phase == .active,
-            showMessages: msgBadge != 0 && visibleMask != 0,
+            showMessages: !layout.tabs.contains(.home) && msgBadge != 0 && visibleMask != 0,
             showDynamics: dynBadge != 0 && layout.tabs.contains(.dynamics) && active != .dynamics,
             mask: visibleMask, periodic: periodic, minutes: minutes)
         }.environment(

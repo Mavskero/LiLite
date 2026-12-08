@@ -403,26 +403,16 @@ private struct HomeAvatarItem: View {
   }
 }
 
-/// The message bell with its unread count, redrawn alone when the count changes.
+/// The message bell leading to the inbox.
 private struct HomeBellItem: View {
   @EnvironmentObject private var accounts: AccountContext
-  @EnvironmentObject private var indicators: UnreadIndicators
-  @AppStorage("badge.messageMode") private var messageMode = 2
   var body: some View {
     if accounts.state.active != nil {
-      let unread = UnreadTotals.label(indicators.count(for: accounts.state.active, messages: true), mode: messageMode)
       NavigationLink {
         Inbox()
       } label: {
         Image(systemName: "bell").font(.system(size: 17, weight: .medium))
           .frame(width: 44, height: 44).contentShape(Circle())
-          .overlay(alignment: .topTrailing) {
-            if let unread {
-              Text(verbatim: unread).font(.system(size: 10, weight: .bold)).monospacedDigit()
-                .foregroundStyle(.white).padding(.horizontal, 4).frame(minWidth: 16, minHeight: 16)
-                .background(.red, in: Capsule()).offset(x: -2, y: 2)
-            }
-          }
       }
       .buttonStyle(.plain).foregroundStyle(.primary)
       .piliGlass(in: Circle(), interactive: true)
