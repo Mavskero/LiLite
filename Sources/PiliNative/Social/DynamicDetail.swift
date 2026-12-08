@@ -37,7 +37,7 @@ struct DynamicDetail: View {
         ArticleReader(opus: d.id)
       } else if let d = entry {
         ScrollViewReader { proxy in
-          ReadingSplit(hasPanel: true) {
+          ReadingSplit(hasPanel: true, padStory: false) {
             DynamicCard(
               entry: d, inside: true,
               openPanel: { kind in

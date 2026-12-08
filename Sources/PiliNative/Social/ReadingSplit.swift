@@ -3,6 +3,7 @@ import SwiftUI
 /// Geometry belongs to the current window, including iPad multitasking.
 struct ReadingSplit<Story: View, Panel: View>: View {
   let hasPanel: Bool
+  var padStory = true
   @ViewBuilder var story: () -> Story
   @ViewBuilder var panel: (AnyView?) -> Panel
   @AppStorage("reading.bodyPercent") private var percent = 60.0
@@ -10,6 +11,11 @@ struct ReadingSplit<Story: View, Panel: View>: View {
   @State private var gallery: GalleryRailRequest?
   @State private var railToken = UUID()
   @AppStorage("images.sidePreview") private var galleryEnabled = false
+  private var bodyStory: some View {
+    story()
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, padStory ? nil : 0)
+  }
   var body: some View {
     GeometryReader { g in
       let wide = g.size.width > g.size.height && g.size.width >= 540
@@ -17,7 +23,7 @@ struct ReadingSplit<Story: View, Panel: View>: View {
       if wide && hasPanel {
         HStack(spacing: 0) {
           ScrollView {
-            story().frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal)
+            bodyStory
           }
           .frame(width: max(0, g.size.width - 1) * min(90, max(10, percent)) / 100)
           .clipped()
@@ -42,10 +48,10 @@ struct ReadingSplit<Story: View, Panel: View>: View {
       } else if hasPanel {
         panel(
           AnyView(
-            story().frame(maxWidth: .infinity, alignment: .leading)
+            bodyStory
               .buttonStyle(.borderless)))
       } else {
-        ScrollView { story().frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal) }
+        ScrollView { bodyStory }
           .overlay(alignment: .trailing) {
             if wide && galleryEnabled, let gallery {
               GalleryRailPanel(request: gallery) { self.gallery = nil }

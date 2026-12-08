@@ -84,7 +84,7 @@ struct MatchDetailView: View {
     }
     .padding(16).frame(maxWidth: .infinity)
     .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: NativeGlass.cardRadius, style: .continuous))
-    .padding(.vertical, 8)
+    .padding(.horizontal).padding(.vertical, 8)
   }
   private func club(_ record: Payload.Contest.Club?, fallback: String) -> some View {
     VStack(spacing: 6) {
