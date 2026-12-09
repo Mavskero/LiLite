@@ -76,7 +76,7 @@ struct DynamicEntry: Identifiable {
   let resources: MomentResources, originalResources: MomentResources?
   let interactionLines: [(type: Int, nodes: [RichNode])]
   let presentation: DynamicModules
-  let hasOpus: Bool
+  let hasOpus: Bool, opensAsArticle: Bool, originalOpensAsArticle: Bool
   let visible: Bool, foldIDs: [String], foldTitle: String, filterTexts: [String], hasGoods: Bool
   let voteID: Int64?, laterBVID: String?
   let authorID: Int64?, replyOID: Int64?, replyType: Int?
@@ -139,10 +139,17 @@ struct DynamicEntry: Identifiable {
     let description = d["desc"] as? Map
     let opusSummary = opus["summary"] as? Map
     let primary = RichNode.body(description,dynamicID:id)
-    bodyNodes = primary.isEmpty ? RichNode.body(opusSummary,dynamicID:id) : primary
-    body =
-      (d["desc"] as? Map)?["text"] as? String ?? (opus["summary"] as? Map)?["text"] as? String
-      ?? opus["title"] as? String ?? ""
+    let rawSummaryNodes = primary.isEmpty ? RichNode.body(opusSummary,dynamicID:id) : []
+    let rawSummaryText = opusSummary?["text"] as? String
+    let cleanedSummary = Self.cleanOpusSummary(nodes: rawSummaryNodes, text: rawSummaryText)
+    bodyNodes = primary.isEmpty ? cleanedSummary.nodes : primary
+    if let descText = description?["text"] as? String {
+      body = descText
+    } else if rawSummaryText != nil {
+      body = cleanedSummary.text
+    } else {
+      body = opus["title"] as? String ?? ""
+    }
     if let arc = major["archive"] as? Map, let bv = arc["bvid"] as? String {
       video = Video.preview(
         id: bv, title: arc["title"] as? String ?? bv, cover: arc["cover"] as? String ?? "",
@@ -158,6 +165,9 @@ struct DynamicEntry: Identifiable {
     replyType = int(basic?["comment_type"]).flatMap(Int.init(exactly:)).flatMap {
       $0 > 0 ? $0 : nil
     }
+    opensAsArticle = Self.needsOpusReader(
+      dynamicType: dict["type"] as? String, replyType: replyType, opus: opus,
+      hasPlaceholder: cleanedSummary.hadPlaceholder)
     liked = MomentResources.likeStatus(dict) ?? false
     pinned = ((m["module_tag"] as? Map)?["text"] as? String)?.contains("置顶") == true
     if let t = d["topic"] as? Map, let tid = int(t["id"]), let name = t["name"] as? String {
@@ -205,11 +215,124 @@ struct DynamicEntry: Identifiable {
     let origDescription = origDyn?["desc"] as? Map
     let indexed = RichNode.body(origDescription,dynamicID:originalID)
     let origMajor = origDyn?["major"] as? Map
-    originalNodes =
-      indexed.isEmpty ? RichNode.body((origMajor?["opus"] as? Map)?["summary"] as? Map,dynamicID:originalID) : indexed
+    let origOpusSummary = (origMajor?["opus"] as? Map)?["summary"] as? Map
+    let origRawNodes = indexed.isEmpty ? RichNode.body(origOpusSummary,dynamicID:originalID) : []
+    let origRawText = origOpusSummary?["text"] as? String
+    let origCleaned = Self.cleanOpusSummary(nodes: origRawNodes, text: origRawText)
+    let origReplyType = int((orig?["basic"] as? Map)?["comment_type"]).flatMap(Int.init(exactly:)).flatMap {
+      $0 > 0 ? $0 : nil
+    }
+    originalOpensAsArticle = Self.needsOpusReader(
+      dynamicType: orig?["type"] as? String, replyType: origReplyType, opus: origOpus,
+      hasPlaceholder: origCleaned.hadPlaceholder)
+    originalNodes = indexed.isEmpty ? origCleaned.nodes : indexed
     summary =
       (origDyn?["desc"] as? Map)?["text"] as? String
+      ?? (origRawText != nil ? origCleaned.text : nil)
       ?? (((origDyn?["major"] as? Map)?["archive"] as? Map)?["title"] as? String)
+  }
+  private static func isImagePlaceholderLine(_ line: String) -> Bool {
+    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed == "[图片]" || trimmed == "[图片]..." || trimmed == "[图片]…"
+  }
+  private static func isEllipsisOnly(_ text: String) -> Bool {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed == "..." || trimmed == "…"
+  }
+  private static func cleanPlainSummaryText(_ text: String) -> (text: String, removed: Bool) {
+    let lines = text.components(separatedBy: "\n")
+    guard lines.contains(where: isImagePlaceholderLine) else { return (text, false) }
+    var kept = [String]()
+    var lastWasRemoved = false
+    for line in lines {
+      if isImagePlaceholderLine(line) {
+        lastWasRemoved = true
+        continue
+      }
+      if lastWasRemoved && line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+      if lastWasRemoved && isEllipsisOnly(line) { continue }
+      kept.append(line)
+      lastWasRemoved = false
+    }
+    while let first = kept.first, first.trimmingCharacters(in: .whitespaces).isEmpty { kept.removeFirst() }
+    while let last = kept.last, last.trimmingCharacters(in: .whitespaces).isEmpty { kept.removeLast() }
+    return (kept.joined(separator: "\n"), true)
+  }
+  /// Bilibili's feed and dynamic detail APIs flatten inline opus image paragraphs into literal
+  /// `[图片]` text lines inside `opus.summary` without sending the image URLs (those live in
+  /// `/opus/detail`). Detect and strip those placeholders so cards stay readable and open in the
+  /// full article reader.
+  private static func cleanOpusSummary(nodes: [RichNode], text: String?) -> (
+    nodes: [RichNode], text: String, hadPlaceholder: Bool
+  ) {
+    let textResult = cleanPlainSummaryText(text ?? "")
+    let nodesHavePlaceholder = nodes.contains { node in
+      node.target == nil && node.emote == nil
+        && node.text.components(separatedBy: "\n").contains(where: isImagePlaceholderLine)
+    }
+    let hadPlaceholder = textResult.removed || nodesHavePlaceholder
+    guard hadPlaceholder else { return (nodes, text ?? "", false) }
+    var out = [RichNode]()
+    var pendingNewline = false
+    var removedTail = false
+    for node in nodes {
+      if node.target == nil && node.emote == nil {
+        let trimmed = node.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+          if node.text.contains("\n") {
+            if !out.isEmpty { pendingNewline = true }
+          } else if !pendingNewline && !out.isEmpty {
+            out.append(node)
+          }
+          continue
+        }
+        if isImagePlaceholderLine(trimmed) {
+          removedTail = true
+          if !out.isEmpty { pendingNewline = true }
+          continue
+        }
+        if removedTail && isEllipsisOnly(trimmed) {
+          continue
+        }
+        let cleaned = cleanPlainSummaryText(node.text)
+        if cleaned.removed {
+          removedTail = true
+          if cleaned.text.isEmpty {
+            if !out.isEmpty { pendingNewline = true }
+            continue
+          }
+        } else {
+          removedTail = false
+        }
+        if pendingNewline && !out.isEmpty {
+          out.append(RichNode(text: "\n"))
+          pendingNewline = false
+        }
+        var copy = node
+        if cleaned.removed {
+          copy = RichNode(
+            text: cleaned.text, bold: node.bold, italic: node.italic, strike: node.strike)
+        }
+        out.append(copy)
+      } else {
+        if pendingNewline && !out.isEmpty {
+          out.append(RichNode(text: "\n"))
+          pendingNewline = false
+        }
+        removedTail = false
+        out.append(node)
+      }
+    }
+    return (out, textResult.text, true)
+  }
+  private static func needsOpusReader(
+    dynamicType: String?, replyType: Int?, opus: [String: Any]?, hasPlaceholder: Bool
+  ) -> Bool {
+    guard let opus, !opus.isEmpty else { return false }
+    if dynamicType == "DYNAMIC_TYPE_ARTICLE" || replyType == 12 { return true }
+    if (opus["summary"] as? [String: Any])?["has_more"] as? Bool == true { return true }
+    if let fold = opus["fold_action"] as? [Any], !fold.isEmpty { return true }
+    return hasPlaceholder
   }
 }
 extension BiliAPI {

@@ -4,7 +4,7 @@ import SwiftUI
 /// the forward / share / comment / like bar along the bottom (the original's DynamicDetailPage).
 struct DynamicDetail: View {
   let id: String
-  var byAlbum = false, privateOwner: String? = nil, resolveArticle = false
+  var byAlbum = false, privateOwner: String? = nil, resolveArticle = true
   /// Opened from a card's comment button: scroll to the comments once loaded.
   var focusReplies = false
   @EnvironmentObject private var accounts: AccountContext
@@ -33,8 +33,8 @@ struct DynamicDetail: View {
     let user = accounts.state.active
     let source = accounts.state.owner(.role(.heartbeat))
     Group {
-      if let d = entry, resolveArticle, d.replyType == 12 {
-        ArticleReader(opus: d.id)
+      if let d = entry, resolveArticle, privateOwner == nil, d.opensAsArticle {
+        ArticleReader(opus: d.id, focusComments: focusReplies)
       } else if let d = entry {
         ScrollViewReader { proxy in
           ReadingSplit(hasPanel: true, padStory: false) {
@@ -96,7 +96,7 @@ struct DynamicDetail: View {
       } else {
         PageLoading()
       }
-    }.navigationTitle(resolveArticle && entry?.replyType == 12 ? "阅读" : "动态详情").navigationBarTitleDisplayMode(.inline)
+    }.navigationTitle(resolveArticle && privateOwner == nil && entry?.opensAsArticle == true ? "阅读" : "动态详情").navigationBarTitleDisplayMode(.inline)
       .linkedDiscussion(oid: entry?.replyOID, type: entry?.replyType ?? 0, author: entry?.authorID)
       .momentNavigation()
       .task(id: "\(id):\(byAlbum):\(privateOwner ?? ""):\(user ?? ""):\(source ?? ""):\(revision)")

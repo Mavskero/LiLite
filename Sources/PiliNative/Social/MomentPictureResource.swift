@@ -6,6 +6,7 @@ struct DynamicRichContent: View {
   private enum Segment {
     case text([RichNode])
     case images([GalleryPicture])
+    case pictureResource(String, RichNode)
   }
   private var segments: [Segment] {
     var out = [Segment]()
@@ -17,6 +18,12 @@ struct DynamicRichContent: View {
           run = []
         }
         out.append(.images(images))
+      } else if permitsPreview, case .pictureResource(let rid) = node.target {
+        if !run.isEmpty {
+          out.append(.text(run))
+          run = []
+        }
+        out.append(.pictureResource(rid, node))
       } else {
         run.append(node)
       }
@@ -35,15 +42,54 @@ struct DynamicRichContent: View {
             nodes: part, maxLines: maxLines, permitsPreview: permitsPreview, dynamicID: dynamicID,
             expandable: maxLines == 0 || permitsPreview)
         case .images(let pics):
-          LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 4)], spacing: 4) {
-            ForEach(pics.indices, id: \.self) { i in
-              GalleryLink(pics, index: i) {
-                GalleryThumb(photo: pics[i]).aspectRatio(1, contentMode: .fit).clipped()
-              }
-            }
-          }
+          Self.imageGrid(pics)
+        case .pictureResource(let rid, let fallback):
+          InlinePictureResource(id: rid, fallback: fallback, dynamicID: dynamicID)
         }
       }
+    }
+  }
+  static func imageGrid(_ pics: [GalleryPicture]) -> some View {
+    LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 4)], spacing: 4) {
+      ForEach(pics.indices, id: \.self) { i in
+        GalleryLink(pics, index: i) {
+          GalleryThumb(photo: pics[i]).aspectRatio(1, contentMode: .fit).clipped()
+        }
+      }
+    }
+  }
+}
+private struct InlinePictureResource: View {
+  let id: String, fallback: RichNode, dynamicID: String
+  @EnvironmentObject private var accounts: AccountContext
+  @State private var pics: [GalleryPicture]?
+  var body: some View {
+    Group {
+      if let pics, !pics.isEmpty {
+        DynamicRichContent.imageGrid(pics)
+      } else {
+        ReplyRichText(nodes: [fallback], maxLines: 0, permitsPreview: true, dynamicID: dynamicID)
+      }
+    }.task(id: "\(id):\(accounts.state.active ?? "")") {
+      let uid = accounts.state.active ?? ""
+      let key = MomentPictureMemo.Key(actor: uid, id: id)
+      guard let n = UInt64(id), n > 0, String(n) == id else { return }
+      if let hit = await MomentPictureMemo.shared.cached(key) {
+        if !Task.isCancelled { pics = hit }
+        return
+      }
+      do {
+        let data = try await BiliAPI.shared.fetch(
+          "/x/polymer/web-dynamic/v1/detail/pic", ["id": id, "web_location": "333.1368"],
+          host: "api.bilibili.com", expectedAccount: uid)
+        try Task.checkCancellation()
+        guard (accounts.state.active ?? "") == uid else { return }
+        let loaded = try MomentPictureReply.photos(data)
+        if !loaded.isEmpty {
+          pics = loaded
+          await MomentPictureMemo.shared.put(loaded, key)
+        }
+      } catch {}
     }
   }
 }

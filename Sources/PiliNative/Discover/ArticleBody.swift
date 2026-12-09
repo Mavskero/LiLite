@@ -193,7 +193,9 @@ enum ArticleBody {
       if let pic = i["pic"] as? Object {
         for p in pic["pics"] as? [Object] ?? [pic] {
           if let photo = GalleryPicture(p) {
-            let caption = p["desc"] as? String ?? ""
+            let caption =
+              (p["desc"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+              ?? (p["comment"] as? String) ?? ""
             out.append(photo.motion == nil ? .image(photo.url, caption) : .motion(photo, caption))
           }
         }

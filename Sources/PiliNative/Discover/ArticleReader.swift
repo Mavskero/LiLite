@@ -210,6 +210,7 @@ extension BiliAPI {
 struct ArticleReader: View {
   let id: Int64?, opus: String?
   var isNotebook = false
+  var focusComments = false
   init(note: Int64) {
     id = note
     opus = nil
@@ -219,9 +220,10 @@ struct ArticleReader: View {
     self.id = id
     opus = nil
   }
-  init(opus: String) {
+  init(opus: String, focusComments: Bool = false) {
     id = nil
     self.opus = opus
+    self.focusComments = focusComments
   }
   @EnvironmentObject private var accounts: AccountContext
   @State private var doc: ReadingDocument?
@@ -233,6 +235,7 @@ struct ArticleReader: View {
   @State private var incoming: IncomingRoute?
   @State private var saving = false
   @State private var jump = 0
+  @State private var focused = false
   @State private var reposting = false
   @State private var leadPage = 0
   @AppStorage("social.actionBar") private var showActions = true
@@ -570,6 +573,11 @@ struct ArticleReader: View {
         pictures = photos
         pictureIndices = indices
         doc = r
+        if focusComments && !focused && r.commentID != nil {
+          focused = true
+          try? await Task.sleep(for: .milliseconds(350))
+          if !Task.isCancelled { jump += 1 }
+        }
         await record(r)
       } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
@@ -766,9 +774,9 @@ struct ArticleReader: View {
   }
   private func articlePhoto(_ p: GalleryPicture, _ alt: String) -> some View {
     GalleryLink(pictures, index: pictureIndices[p] ?? 0) {
-      VStack {
+      VStack(spacing: 4) {
         GalleryThumb(photo: p)
-        if !alt.isEmpty { Text(alt).piliFont(.caption) }
+        if !alt.isEmpty { Text(alt).piliFont(.caption).foregroundStyle(.secondary) }
       }
     }
   }

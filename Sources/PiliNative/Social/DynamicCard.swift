@@ -8,7 +8,7 @@ enum MomentTarget: Hashable {
   case link(SharedLink)
   case creator(Int64, String)
   case topic(TopicLink)
-  case article(String)
+  case article(String, focusComments: Bool = false)
   case vote(Int64, String)
   case web(URL)
 }
@@ -67,7 +67,7 @@ struct MomentTargetView: View {
     case .link(let link): LinkDestination(item: link)
     case .creator(let mid, let name): CreatorSpace(mid: mid, name: name)
     case .topic(let topic): TopicFeed(topic: topic)
-    case .article(let id): ArticleReader(opus: id)
+    case .article(let id, let focus): ArticleReader(opus: id, focusComments: focus)
     case .vote(let id, let dynamic): VoteView(id: id, dynamic: dynamic)
     case .web(let url): SitePage(url: url)
     }
@@ -229,11 +229,18 @@ struct DynamicCard: View {
   }
 
   private var cardTarget: MomentTarget {
-    if !entry.blockedAttachment, entry.originalID == nil, let card = entry.card {
-      if let preview = card.preview { return .video(preview) }
-      return .link(card.route)
+    if !entry.blockedAttachment, entry.originalID == nil {
+      if let card = entry.card {
+        if let preview = card.preview { return .video(preview) }
+        return .link(card.route)
+      }
+      if entry.opensAsArticle { return .article(entry.id) }
     }
     return .detail(entry.id)
+  }
+  private var mainDetailTarget: MomentTarget {
+    (!entry.blockedAttachment && entry.originalID == nil && entry.opensAsArticle)
+      ? .article(entry.id) : .detail(entry.id)
   }
   private func open(_ target: MomentTarget) {
     guard let openMoment else { return }
@@ -275,8 +282,9 @@ struct DynamicCard: View {
     VStack(alignment: .leading, spacing: 8) {
       if let topic = entry.topic { topicLink(topic, font: .subheadline) }
       if let title = entry.opusTitle, entry.hasOpus { Text(title).font(.headline) }
-      text(entry.bodyNodes, plain: entry.body, lines: 6, id: entry.id)
-      if entry.hasOpus, inside || entry.opusTitle != nil {
+      let plainBody = (entry.hasOpus && entry.opusTitle == entry.body) ? "" : entry.body
+      text(entry.bodyNodes, plain: plainBody, lines: 6, id: entry.id, target: mainDetailTarget)
+      if entry.hasOpus, inside || entry.opusTitle != nil || entry.opensAsArticle {
         MomentGo(target: .article(entry.id)) {
           HStack(spacing: 3) {
             Text("阅读图文")
@@ -300,7 +308,8 @@ struct DynamicCard: View {
   /// The reposted moment on a tinted band (the original client's forwardPanel). Tapping the band
   /// opens that moment; its author, video and pictures keep their own links.
   private func forwarded(_ orig: String) -> some View {
-    Group {
+    let origTarget: MomentTarget = entry.originalOpensAsArticle ? .article(orig) : .detail(orig)
+    return Group {
       VStack(alignment: .leading, spacing: 8) {
         if let src = entry.originalAuthor {
           HStack(spacing: 6) {
@@ -314,8 +323,10 @@ struct DynamicCard: View {
           }
         }
         if let topic = entry.originalTopic { topicLink(topic, font: .footnote) }
-        text(entry.originalNodes, plain: entry.originalAuthor == nil ? "" : (entry.summary ?? ""), lines: 5, id: orig)
-        if entry.originalHasOpus, inside {
+        text(
+          entry.originalNodes, plain: entry.originalAuthor == nil ? "" : (entry.summary ?? ""),
+          lines: 5, id: orig, target: origTarget)
+        if entry.originalHasOpus, inside || entry.originalOpensAsArticle {
           MomentGo(target: .article(orig)) {
             Text("阅读图文").font(.footnote.weight(.medium)).foregroundStyle(.tint)
           }
@@ -333,7 +344,7 @@ struct DynamicCard: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(Color(uiColor: .secondarySystemBackground))
       .contentShape(Rectangle())
-      .onTapGesture { open(.detail(orig)) }
+      .onTapGesture { open(origTarget) }
     }
   }
 
@@ -376,26 +387,28 @@ struct DynamicCard: View {
 
   /// In a list the text is part of the card (a tap opens the detail page, which shows it all);
   /// on the detail page it is selectable and its links work.
-  @ViewBuilder private func text(_ nodes: [RichNode], plain: String, lines: Int, id: String) -> some View {
+  @ViewBuilder private func text(
+    _ nodes: [RichNode], plain: String, lines: Int, id: String, target: MomentTarget
+  ) -> some View {
     if !nodes.isEmpty {
       if inside {
         DynamicRichContent(nodes: nodes, maxLines: 0, permitsPreview: true, dynamicID: id)
       } else {
         DynamicRichContent(nodes: nodes, maxLines: lines, permitsPreview: false, dynamicID: id)
-          .allowsHitTesting(false).overlay { readMore(id) }
+          .allowsHitTesting(false).overlay { readMore(target) }
       }
     } else if !plain.isEmpty {
       if inside {
         Text(plain).textSelection(.enabled)
       } else {
-        Text(plain).lineLimit(lines).overlay { readMore(id) }
+        Text(plain).lineLimit(lines).overlay { readMore(target) }
       }
     }
   }
   /// The text owns its taps (opening the moment, where all of it shows). Left to fall through,
   /// a tap on the words went to whichever button sat nearest, such as the video cover below.
-  private func readMore(_ id: String) -> some View {
-    Color.clear.contentShape(Rectangle()).onTapGesture { open(.detail(id)) }
+  private func readMore(_ target: MomentTarget) -> some View {
+    Color.clear.contentShape(Rectangle()).onTapGesture { open(target) }
   }
 
   /// One picture shows large; two or four sit in a 2-up grid; anything else in a 3-up grid.
@@ -451,7 +464,7 @@ struct DynamicCard: View {
         IMShareButton(
           card: .init(
             kind == 17 ? .dynamic : kind == 12 ? .article : .album, id: resource,
-            title: entry.body.isEmpty ? entry.author + "的动态" : entry.body, author: entry.author,
+            title: entry.opusTitle ?? (entry.body.isEmpty ? entry.author + "的动态" : entry.body), author: entry.author,
             authorID: entry.authorID.map(String.init),
             thumb: kind == 17 ? entry.authorFace : entry.pictures.first))
       }
@@ -562,7 +575,10 @@ struct DynamicActionBar: View {
           item("bubble.left", count(entry.commentCount) ?? "评论")
         }.accessibilityLabel("评论")
       } else {
-        MomentGo(target: .detail(entry.id, focusReplies: true)) {
+        let commentTarget: MomentTarget =
+          (!entry.blockedAttachment && entry.originalID == nil && entry.opensAsArticle)
+          ? .article(entry.id, focusComments: true) : .detail(entry.id, focusReplies: true)
+        MomentGo(target: commentTarget) {
           item("bubble.left", count(entry.commentCount) ?? "评论")
         }.accessibilityLabel("评论")
       }
