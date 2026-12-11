@@ -20,6 +20,13 @@ import UIKit
     else { return }
     TheaterOrientation.sceneTurned(windowScene, from: previous.interfaceOrientation)
   }
+  /// Back from the background or the app switcher: lock again before the scene follows the device.
+  func sceneWillEnterForeground(_ scene: UIScene) {
+    if let scene = scene as? UIWindowScene { TheaterOrientation.updateLock(scene) }
+  }
+  func sceneDidBecomeActive(_ scene: UIScene) {
+    if let scene = scene as? UIWindowScene { TheaterOrientation.updateLock(scene) }
+  }
 }
 
 extension DownloadLifecycle {

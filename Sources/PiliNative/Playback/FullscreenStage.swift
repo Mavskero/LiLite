@@ -56,6 +56,8 @@ private struct TheaterCover<Destination: View>: ViewModifier {
       }
       .piliFullScreenCover(isPresented: $presented, onDismiss: {
         CoverTransition.release()
+        // The page is on top again: ask its controllers for the 自动旋转 lock at once.
+        if let scene = TheaterOrientation.activeWindow?.windowScene { TheaterOrientation.updateLock(scene) }
         covering = false
         requested = false
         entry = nil
@@ -291,9 +293,11 @@ struct FullscreenStage<Content: View>: UIViewControllerRepresentable {
       options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction], animations: changes) { _ in complete() }
   }
   func stop() {
+    let scene = view.window?.windowScene
     visible = false
     generation += 1
     noResize?.cancel()
     orientation.release(restore: phase != .finished)
+    if let scene { TheaterOrientation.updateLock(scene) }
   }
 }

@@ -24,6 +24,17 @@ struct AutoTheater: ViewModifier {
     }.onChange(of: model.finishedAt) { _, _ in if exit && presented { presented = false } }
   }
 }
+/// While the video is still loading the player's gestures are not there yet: the middle swipe
+/// into fullscreen already works (上下滑动切换全屏), so a page opened to watch fullscreen goes
+/// there at once instead of waiting for the first frame.
+struct LoadingFullscreenSwipe: View {
+  let enter: () -> Void
+  var body: some View {
+    Color.clear.contentShape(Rectangle())
+      .modifier(FullscreenSwipe(fullscreen: false, enabled: true, action: enter))
+      .accessibilityHidden(true)
+  }
+}
 struct FullscreenSwipe: ViewModifier {
   let fullscreen: Bool, enabled: Bool, action: () -> Void
   @AppStorage("theater.swipe") private var swipe = true
@@ -100,6 +111,10 @@ struct FullscreenSwipe: ViewModifier {
       let mask = allowed(window)
       let current = UIInterfaceOrientationMask(rawValue: 1 << scene.interfaceOrientation.rawValue)
       if mask.intersection(current).isEmpty {
+        // Turned by request, not with the device: says nothing of how the two line up.
+        let id = ObjectIdentifier(scene)
+        forcing.insert(id)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { forcing.remove(id) }
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in
           DispatchQueue.main.async { updateLock(scene) }
         }
@@ -114,23 +129,48 @@ struct FullscreenSwipe: ViewModifier {
   static func updateLock(_ scene: UIWindowScene) {
     guard #available(iOS 26.0, *) else { return }
     watchDevice()
-    for window in scene.windows {
-      var vc = window.rootViewController
-      while let current = vc {
-        OrientationLockHook.patch(current)
-        current.setNeedsUpdateOfPrefersInterfaceOrientationLocked()
-        vc = current.presentedViewController
-      }
-    }
+    for window in scene.windows { refreshLock(window.rootViewController) }
+  }
+  /// Every controller in the window, children (pushed pages, hosted players) as well as covers.
+  @available(iOS 26.0, *)
+  private static func refreshLock(_ controller: UIViewController?) {
+    guard let controller else { return }
+    OrientationLockHook.patch(controller)
+    controller.setNeedsUpdateOfPrefersInterfaceOrientationLocked()
+    for child in controller.children { refreshLock(child) }
+    refreshLock(controller.presentedViewController)
   }
   /// Whether to lock the scene where it faces now: only when a limit is kept for this screen and
   /// the scene already faces one of the kept directions (a lock keeps the current direction).
   /// nil leaves the view controller's own answer.
   static func lockWish(_ window: UIWindow?) -> Bool? {
     guard let window, let scene = window.windowScene, let limit = userLimit(window) else { return nil }
-    if turning[ObjectIdentifier(scene)] != nil { return false }
+    let id = ObjectIdentifier(scene)
+    if turning[id] != nil { return false }
+    // Between states (launch, back from the background) the scene faces no direction yet: keep
+    // the last answer rather than let it go, or it follows the device to a direction left out.
+    guard scene.interfaceOrientation != .unknown else { return wishes[id] ?? false }
+    // In the background or the app switcher the system may lay the scene out upright for its
+    // snapshot; that is not where the person holds it, so keep holding where it was.
+    if scene.activationState != .foregroundActive, let last = wishes[id] { return last }
     let current = UIInterfaceOrientationMask(rawValue: 1 << scene.interfaceOrientation.rawValue)
-    return !limit.intersection(current).isEmpty
+    let wish = !limit.intersection(current).isEmpty
+    wishes[id] = wish
+    return wish
+  }
+  private static var wishes: [ObjectIdentifier: Bool] = [:]
+  /// Scenes `refreshAll` asked to turn: that turn is not the device's.
+  private static var forcing = Set<ObjectIdentifier>()
+  /// The window a view controller answers for. A cover or sheet being presented or dismissed is
+  /// asked while its view is out of the window; without one it answered "unlocked", and the inner
+  /// screen's scene followed the device upright as fullscreen closed.
+  static func window(for controller: UIViewController) -> UIWindow? {
+    var current: UIViewController? = controller
+    while let vc = current {
+      if let window = vc.viewIfLoaded?.window { return window }
+      current = vc.presentingViewController ?? vc.parent
+    }
+    return activeWindow
   }
 
   /// A lock holds the one direction the scene faces, so landscape left could not turn to landscape
@@ -158,7 +198,8 @@ struct FullscreenSwipe: ViewModifier {
       guard lastDevice == nil, let device = turns(UIDevice.current.orientation) else { return }
       lastDevice = device
       for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-      where offsets[screenKey(scene)] == nil && byScene[ObjectIdentifier(scene)] == nil { learn(scene) }
+      where offsets[screenKey(scene)] == nil && byScene[ObjectIdentifier(scene)] == nil
+        && !forcing.contains(ObjectIdentifier(scene)) { learn(scene) }
     }
   }
   /// Clockwise quarter turns from portrait.
@@ -184,7 +225,12 @@ struct FullscreenSwipe: ViewModifier {
     lastDevice = device
     for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
       // The first report says how the device is held at launch, when the scene faced that way.
-      guard let offset = offsets[screenKey(scene)] else { learn(scene); continue }
+      // A locked scene faces where it was held, not where the device is: learning from it would
+      // put the offset a quarter turn off, and later turns upright would be taken for sideways.
+      guard let offset = offsets[screenKey(scene)] else {
+        if lockWish(keyWindow(scene)) != true { learn(scene) }
+        continue
+      }
       guard let limit = userLimit(keyWindow(scene)) else { continue }
       let next = interfaceTurns[(device + offset) % 4]
       let target = UIInterfaceOrientationMask(rawValue: 1 << next.rawValue)
@@ -216,7 +262,8 @@ struct FullscreenSwipe: ViewModifier {
   static func sceneTurned(_ scene: UIWindowScene, from previous: UIInterfaceOrientation) {
     let id = ObjectIdentifier(scene)
     // Turned with the device (not to a direction fullscreen asked for): how the two line up.
-    if scene.interfaceOrientation != previous, byScene[id] == nil { learn(scene) }
+    if scene.interfaceOrientation != previous, byScene[id] == nil, !forcing.contains(id),
+      scene.activationState == .foregroundActive { learn(scene) }
     if let target = turning[id],
       !target.intersection(UIInterfaceOrientationMask(rawValue: 1 << scene.interfaceOrientation.rawValue)).isEmpty
     {
@@ -284,6 +331,43 @@ struct FullscreenSwipe: ViewModifier {
     patch(class: UIViewController.self)
     patch(class: type(of: controller))
     patchTransition(class: type(of: controller))
+    patchPresent()
+    patchAddChild()
+  }
+  /// A pushed page or hosted player is a child controller of a class not seen yet, asked during
+  /// the push while its view is still out of the window: patch it as it joins.
+  private static var addChildPatched = false
+  private static func patchAddChild() {
+    guard !addChildPatched else { return }
+    addChildPatched = true
+    let selector = #selector(UIViewController.addChild(_:))
+    guard let method = class_getInstanceMethod(UIViewController.self, selector) else { return }
+    typealias Original = @convention(c) (AnyObject, Selector, UIViewController) -> Void
+    let original = unsafeBitCast(method_getImplementation(method), to: Original.self)
+    let replacement: @convention(block) (UIViewController, UIViewController) -> Void = { vc, child in
+      MainActor.assumeIsolated { patch(class: type(of: child)) }
+      original(vc, selector, child)
+    }
+    class_replaceMethod(
+      UIViewController.self, selector, imp_implementationWithBlock(replacement), method_getTypeEncoding(method))
+  }
+  /// A presented controller's class may answer for itself; patch it before UIKit first asks it,
+  /// which is during the presentation, before any `updateLock` could reach it.
+  private static var presentPatched = false
+  private static func patchPresent() {
+    guard !presentPatched else { return }
+    presentPatched = true
+    let selector = #selector(UIViewController.present(_:animated:completion:))
+    guard let method = class_getInstanceMethod(UIViewController.self, selector) else { return }
+    typealias Original = @convention(c) (AnyObject, Selector, UIViewController, Bool, (@convention(block) () -> Void)?) -> Void
+    let original = unsafeBitCast(method_getImplementation(method), to: Original.self)
+    let replacement: @convention(block) (UIViewController, UIViewController, Bool, (@convention(block) () -> Void)?) -> Void = {
+      vc, presented, animated, completion in
+      MainActor.assumeIsolated { patch(class: type(of: presented)) }
+      original(vc, selector, presented, animated, completion)
+    }
+    class_replaceMethod(
+      UIViewController.self, selector, imp_implementationWithBlock(replacement), method_getTypeEncoding(method))
   }
   private static var transitionPatched = Set<ObjectIdentifier>()
   /// The root view controller hears of the turn first (`TheaterOrientation.willTransition`).
@@ -312,7 +396,7 @@ struct FullscreenSwipe: ViewModifier {
     let original = unsafeBitCast(method_getImplementation(method), to: Getter.self)
     let replacement: @convention(block) (UIViewController) -> Bool = { vc in
       MainActor.assumeIsolated {
-        TheaterOrientation.lockWish(vc.viewIfLoaded?.window) ?? original(vc, selector)
+        TheaterOrientation.lockWish(TheaterOrientation.window(for: vc)) ?? original(vc, selector)
       }
     }
     class_replaceMethod(

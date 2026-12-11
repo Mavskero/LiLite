@@ -252,6 +252,8 @@ struct DetailView: View {
         PlayerGestures(
           model: model, inspector: showBullets && tapBullet ? bulletInspector : nil,
           enterTheater: { theater = true })
+      } else if model.error == nil {
+        LoadingFullscreenSwipe { theater = true }
       }
       if showBullets && tapBullet {
         PinnedBullet(

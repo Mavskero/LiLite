@@ -170,6 +170,8 @@ struct EpisodePlayer: View {
             PlayerGestures(
               model: model, inspector: dm && tapBullet ? bulletInspector : nil,
               enterTheater: { theater = true })
+          } else if model.error == nil {
+            LoadingFullscreenSwipe { theater = true }
           }
           if model.ready{VStack{Spacer();HStack{EpisodeClipPrompt(model:model);Spacer()}.padding(.leading,6)}.padding(.bottom,44)}
           if dm && tapBullet {
