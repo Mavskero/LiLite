@@ -29,10 +29,13 @@ import UIKit
   /// Back from the background or the app switcher: lock again before the scene follows the device.
   func sceneWillEnterForeground(_ scene: UIScene) {
     OrientationTrace.log("willEnterForeground \((scene as? UIWindowScene).map { OrientationTrace.name($0.interfaceOrientation) } ?? "")")
+    OrientationProbe.start()
+    OrientationProbe.returned()
     if let scene = scene as? UIWindowScene { TheaterOrientation.returned(scene) }
   }
   func sceneDidBecomeActive(_ scene: UIScene) {
     OrientationTrace.log("didBecomeActive \((scene as? UIWindowScene).map { OrientationTrace.name($0.interfaceOrientation) } ?? "")")
+    OrientationProbe.start()
     if let scene = scene as? UIWindowScene { TheaterOrientation.returned(scene) }
   }
 }
