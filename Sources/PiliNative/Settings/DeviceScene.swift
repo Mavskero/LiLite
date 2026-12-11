@@ -20,12 +20,20 @@ import UIKit
     else { return }
     TheaterOrientation.sceneTurned(windowScene, from: previous.interfaceOrientation)
   }
+  func sceneWillResignActive(_ scene: UIScene) {
+    OrientationTrace.log("willResignActive \((scene as? UIWindowScene).map { OrientationTrace.name($0.interfaceOrientation) } ?? "")")
+  }
+  func sceneDidEnterBackground(_ scene: UIScene) {
+    OrientationTrace.log("didEnterBackground \((scene as? UIWindowScene).map { OrientationTrace.name($0.interfaceOrientation) } ?? "")")
+  }
   /// Back from the background or the app switcher: lock again before the scene follows the device.
   func sceneWillEnterForeground(_ scene: UIScene) {
-    if let scene = scene as? UIWindowScene { TheaterOrientation.updateLock(scene) }
+    OrientationTrace.log("willEnterForeground \((scene as? UIWindowScene).map { OrientationTrace.name($0.interfaceOrientation) } ?? "")")
+    if let scene = scene as? UIWindowScene { TheaterOrientation.returned(scene) }
   }
   func sceneDidBecomeActive(_ scene: UIScene) {
-    if let scene = scene as? UIWindowScene { TheaterOrientation.updateLock(scene) }
+    OrientationTrace.log("didBecomeActive \((scene as? UIWindowScene).map { OrientationTrace.name($0.interfaceOrientation) } ?? "")")
+    if let scene = scene as? UIWindowScene { TheaterOrientation.returned(scene) }
   }
 }
 

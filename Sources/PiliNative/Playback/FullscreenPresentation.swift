@@ -55,6 +55,22 @@ struct FullscreenSwipe: ViewModifier {
     }
   }
 }
+/// `PILI_ORIENT_TRACE=1` in the launch environment: prints how the scene, the device and the
+/// 自动旋转 lock move (read with `devicectl device process launch --console`).
+enum OrientationTrace {
+  static let on = ProcessInfo.processInfo.environment["PILI_ORIENT_TRACE"] != nil
+  static func log(_ message: @autoclosure () -> String) {
+    guard on else { return }
+    print(String(format: "[orient %.3f] ", ProcessInfo.processInfo.systemUptime) + message())
+  }
+  static func name(_ o: UIInterfaceOrientation) -> String {
+    switch o { case .portrait: "P"; case .portraitUpsideDown: "PU"; case .landscapeLeft: "LL"; case .landscapeRight: "LR"; default: "?" }
+  }
+  static func name(_ s: UIScene.ActivationState) -> String {
+    switch s { case .foregroundActive: "active"; case .foregroundInactive: "inactive"; case .background: "bg"; default: "unattached" }
+  }
+}
+
 @MainActor enum TheaterOrientation {
   struct Entry { let token: UUID, mask: UIInterfaceOrientationMask }
   static let ownerChanged = Notification.Name("PiliTheaterOrientationOwnerChanged")
@@ -103,24 +119,27 @@ struct FullscreenSwipe: ViewModifier {
   /// After the setting changes or the app moves between the outer and inner screens: asks UIKit
   /// for the directions again, turning the scene if it now faces a direction no longer allowed.
   static func refreshAll() {
-    for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
-      guard let window = keyWindow(scene) else { continue }
-      var top = window.rootViewController
-      while let next = top?.presentedViewController { top = next }
-      top?.setNeedsUpdateOfSupportedInterfaceOrientations()
-      let mask = allowed(window)
-      let current = UIInterfaceOrientationMask(rawValue: 1 << scene.interfaceOrientation.rawValue)
-      if mask.intersection(current).isEmpty {
-        // Turned by request, not with the device: says nothing of how the two line up.
-        let id = ObjectIdentifier(scene)
-        forcing.insert(id)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { forcing.remove(id) }
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in
-          DispatchQueue.main.async { updateLock(scene) }
-        }
+    for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) { refresh(scene) }
+  }
+  static func refresh(_ scene: UIWindowScene) {
+    guard let window = keyWindow(scene) else { return }
+    var top = window.rootViewController
+    while let next = top?.presentedViewController { top = next }
+    top?.setNeedsUpdateOfSupportedInterfaceOrientations()
+    let mask = allowed(window)
+    let current = UIInterfaceOrientationMask(rawValue: 1 << scene.interfaceOrientation.rawValue)
+    if mask.intersection(current).isEmpty {
+      // Turned by request, not with the device: says nothing of how the two line up.
+      let id = ObjectIdentifier(scene)
+      forcing.insert(id)
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1) { forcing.remove(id) }
+      OrientationTrace.log("request \(mask.rawValue) from \(OrientationTrace.name(scene.interfaceOrientation))")
+      scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
+        OrientationTrace.log("request refused: \(error)")
+        DispatchQueue.main.async { updateLock(scene) }
       }
-      updateLock(scene)
     }
+    updateLock(scene)
   }
   /// The unfolded iPhone Duo's inner screen (like an iPad) runs the app in a resizable scene, and
   /// such scenes ignore the supported directions: only `prefersInterfaceOrientationLocked`
@@ -156,9 +175,20 @@ struct FullscreenSwipe: ViewModifier {
     let current = UIInterfaceOrientationMask(rawValue: 1 << scene.interfaceOrientation.rawValue)
     let wish = !limit.intersection(current).isEmpty
     wishes[id] = wish
+    OrientationTrace.log("wish \(wish) facing \(OrientationTrace.name(scene.interfaceOrientation)) \(OrientationTrace.name(scene.activationState))")
     return wish
   }
   private static var wishes: [ObjectIdentifier: Bool] = [:]
+  /// Scenes just back in the foreground, for a moment.
+  private static var returning: [ObjectIdentifier: Bool] = [:]
+  /// Back from the background: hold where the scene was, and if the system brought it back facing
+  /// a direction left out (laid out upright for the app switcher), ask to turn it round.
+  static func returned(_ scene: UIWindowScene) {
+    let id = ObjectIdentifier(scene)
+    returning[id] = true
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { returning[id] = nil }
+    refresh(scene)
+  }
   /// Scenes `refreshAll` asked to turn: that turn is not the device's.
   private static var forcing = Set<ObjectIdentifier>()
   /// The window a view controller answers for. A cover or sheet being presented or dismissed is
@@ -220,10 +250,14 @@ struct FullscreenSwipe: ViewModifier {
     offsets[screenKey(scene)] = (facing - device + 4) % 4
   }
   private static func deviceTurned() {
+    OrientationTrace.log("device \(UIDevice.current.orientation.rawValue)")
     guard #available(iOS 26.0, *), let device = turns(UIDevice.current.orientation) else { return }
     let step = lastDevice.map { (device - $0 + 4) % 4 }
     lastDevice = device
     for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+      // Away (background, app switcher, Control Center) or just back: the report says where the
+      // device went meanwhile, not that the person turned it toward another kept direction.
+      guard scene.activationState == .foregroundActive, !(returning[ObjectIdentifier(scene)] ?? false) else { continue }
       // The first report says how the device is held at launch, when the scene faced that way.
       // A locked scene faces where it was held, not where the device is: learning from it would
       // put the offset a quarter turn off, and later turns upright would be taken for sideways.
@@ -236,6 +270,7 @@ struct FullscreenSwipe: ViewModifier {
       let target = UIInterfaceOrientationMask(rawValue: 1 << next.rawValue)
       guard next != scene.interfaceOrientation, !limit.intersection(target).isEmpty else { continue }
       let id = ObjectIdentifier(scene)
+      OrientationTrace.log("let go toward \(OrientationTrace.name(next)) offset \(offset)")
       turning[id] = target
       // Only a half turn keeps the size, so only then can the windows be turned back and round.
       // Inner screen / iPad only: the resizable scene there is the one the lock turns without motion.
@@ -261,6 +296,7 @@ struct FullscreenSwipe: ViewModifier {
   /// The scene changed direction or size: locks again once it faces where the device turned.
   static func sceneTurned(_ scene: UIWindowScene, from previous: UIInterfaceOrientation) {
     let id = ObjectIdentifier(scene)
+    OrientationTrace.log("scene \(OrientationTrace.name(previous)) -> \(OrientationTrace.name(scene.interfaceOrientation)) \(OrientationTrace.name(scene.activationState)) device \(UIDevice.current.orientation.rawValue)")
     // Turned with the device (not to a direction fullscreen asked for): how the two line up.
     if scene.interfaceOrientation != previous, byScene[id] == nil, !forcing.contains(id),
       scene.activationState == .foregroundActive { learn(scene) }
@@ -396,7 +432,9 @@ struct FullscreenSwipe: ViewModifier {
     let original = unsafeBitCast(method_getImplementation(method), to: Getter.self)
     let replacement: @convention(block) (UIViewController) -> Bool = { vc in
       MainActor.assumeIsolated {
-        TheaterOrientation.lockWish(TheaterOrientation.window(for: vc)) ?? original(vc, selector)
+        let answer = TheaterOrientation.lockWish(TheaterOrientation.window(for: vc)) ?? original(vc, selector)
+        OrientationTrace.log("asked \(type(of: vc)) window \(vc.viewIfLoaded?.window != nil) -> \(answer)")
+        return answer
       }
     }
     class_replaceMethod(
