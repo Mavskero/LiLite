@@ -224,9 +224,12 @@ enum OrientationTrace {
       forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main
     ) { _ in MainActor.assumeIsolated { deviceTurned() } }
     // Where the device is held now, if already known: later reports are then turns, not the start.
+    // A scene opens facing where the device is held, so this is also the one chance to learn how
+    // the two line up when a lock holds from launch on; the first report usually lands before
+    // this and sets lastDevice, which must not skip the learning.
     DispatchQueue.main.async {
-      guard lastDevice == nil, let device = turns(UIDevice.current.orientation) else { return }
-      lastDevice = device
+      guard let device = turns(UIDevice.current.orientation) else { return }
+      if lastDevice == nil { lastDevice = device }
       for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
       where offsets[screenKey(scene)] == nil && byScene[ObjectIdentifier(scene)] == nil
         && !forcing.contains(ObjectIdentifier(scene)) { learn(scene) }
