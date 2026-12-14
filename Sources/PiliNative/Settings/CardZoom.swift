@@ -975,8 +975,11 @@ private struct ZoomSpring {
       self.closed(scene, completed: completed)
     }
   }
-  private func closed(_ scene: ZoomScene, completed: Bool) {
+  private func closed(_ scene: ZoomScene, completed requested: Bool) {
     guard self.scene === scene, let ctx = context else { return }
+    // UIKit can cancel the pop while the page is already fading into the card.
+    // Restore the same page that the navigation stack will keep.
+    let completed = requested && !ctx.transitionWasCancelled
     self.scene = nil
     context = nil
     motion = nil

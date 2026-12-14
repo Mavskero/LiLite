@@ -49,6 +49,11 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
   /// A finger that went down in the edge strip is still down.
   var tracking: Bool { start != nil && !stale }
 
+  var drivingPop: Bool {
+    (state == .began || state == .changed) && tracking && numberOfTouches > 0
+      && view?.window?.windowScene?.activationState == .foregroundActive
+  }
+
   /// Back comes first: a control that already took the touch (a SwiftUI drag such as the
   /// progress bar, which begins on touch down) does not keep it from beginning. Those drags see
   /// `EdgeBackTouch` and give the swipe up.
@@ -172,10 +177,7 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
   private var pageToPop: UIViewController? {
     // A pop whose transition ended without calling back (cut short by a rotation, a cover or the
     // window resizing) would leave its driver behind and Back off for good: let it go.
-    if let driver, let nav, nav.transitionCoordinator == nil {
-      driver.abandon(nav)
-      self.driver = nil
-    }
+    if let driver, driver.ended, nav?.transitionCoordinator == nil { release(driver) }
     guard let nav, nav.viewControllers.count > 1, let top = nav.topViewController,
       nav.visibleViewController === top, !top.navigationItem.hidesBackButton,
       nav.presentedViewController == nil, top.presentedViewController == nil,
@@ -199,7 +201,10 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
       }
       let transition = LeadingPopTransition()
       driver = transition
-      transition.begin(in: nav, rtl: pan.inward < 0, touch: start) { [weak self] in self?.driver = nil }
+      transition.begin(in: nav, rtl: pan.inward < 0, touch: start) { [weak self] finished in
+        self?.release(finished)
+      }
+      watch(transition, pan: pan)
     case .changed:
       driver?.update(progress, translation: translation)
     case .ended:
@@ -217,6 +222,32 @@ private final class PriorityEdgePan: UIPanGestureRecognizer, UIGestureRecognizer
       driver?.end(finish: false, velocity: .zero)
       systemPage = nil
     default: break
+    }
+  }
+
+  /// A late completion from a previous swipe must not detach a new interaction.
+  private func release(_ transition: LeadingPopTransition) {
+    guard driver === transition else { return }
+    if let nav { transition.restoreDelegate(in: nav) }
+    driver = nil
+  }
+
+  /// An interrupted pan can lose its last action. Until it ends the zoom's animation
+  /// deadline has not even started, and UIKit is waiting for finish/cancel, even if
+  /// the drag has already uncovered the whole feed. Never time out a held finger.
+  private func watch(_ transition: LeadingPopTransition, pan: PriorityEdgePan?) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self, weak transition, weak pan] in
+      guard let self, let transition, self.driver === transition, let nav = self.nav else { return }
+      if transition.ended, nav.transitionCoordinator == nil {
+        // UIKit finished without accepting or delivering the coordinator completion.
+        self.release(transition)
+        return
+      }
+      if !transition.ended, pan?.drivingPop != true {
+        transition.end(finish: false, velocity: .zero)
+        Task { await DiagnosticJournal.shared.add("页面导航", "侧滑返回中断，已取消未结束的转场") }
+      }
+      self.watch(transition, pan: pan)
     }
   }
 }
@@ -360,39 +391,49 @@ struct PageEdgeAction: UIViewControllerRepresentable {
 @MainActor final class LeadingPopTransition: NSObject, UINavigationControllerDelegate {
   private let interaction = LiftAwarePercentTransition()
   private weak var original: UINavigationControllerDelegate?
+  private weak var source: UIViewController?
   private var animator: UIViewControllerAnimatedTransitioning?
   /// Set for a page opened from a card: it goes back into the card under the finger (一镜到底),
   /// driving itself. Other pages slide, scrubbed by `interaction`.
   private var zoom: CardZoomTransition?
   var zooming: Bool { zoom != nil }
+  private(set) var ended = false
 
   func update(_ progress: CGFloat, translation: CGPoint) {
+    guard !ended else { return }
     if let zoom { zoom.drag(translation) } else { interaction.update(progress) }
   }
   func end(finish: Bool, velocity: CGPoint) {
+    guard !ended else { return }
+    ended = true
     if let zoom { zoom.end(finish: finish, velocity: velocity) }
     else { interaction.end(finish: finish) }
   }
-  /// Gives the navigation controller its own delegate back when the pop ended without us.
-  func abandon(_ nav: UINavigationController) {
+  func restoreDelegate(in nav: UINavigationController) {
     if nav.delegate === self { nav.delegate = original }
   }
   /// `touch` is where the finger went down, in the navigation controller's view.
-  func begin(in nav: UINavigationController, rtl: Bool, touch: CGPoint, completion: @escaping () -> Void) {
+  func begin(in nav: UINavigationController, rtl: Bool, touch: CGPoint,
+             completion: @escaping (LeadingPopTransition) -> Void) {
     original = nav.delegate
-    zoom = nav.topViewController.flatMap { CardZoom.interactivePop(from: $0, touch: touch, rtl: rtl) }
+    source = nav.topViewController
+    zoom = source.flatMap { CardZoom.interactivePop(from: $0, touch: touch, rtl: rtl) }
     animator = zoom ?? MotionAnimator(mode: rtl ? .fromLeft : .fromRight, opening: false)
     interaction.completionCurve = .easeOut
     nav.delegate = self
-    let popped = nav.popViewController(animated: true)
-    if popped != nil, let back = nav.topViewController { ListRowSelection.clear(in: back, along: nav.transitionCoordinator) }
-    let finish = { [self] in
-      if nav.delegate === self { nav.delegate = original }
-      completion()
+    guard let popped = nav.popViewController(animated: true) else {
+      completion(self)
+      return
     }
-    if popped != nil, let transition = nav.transitionCoordinator,
-      transition.animate(alongsideTransition: nil, completion: { _ in finish() }) { return }
-    finish()
+    // A missing coordinator or a rejected completion does not mean the pop is over.
+    // A rotation's coordinator must not detach us either. The pan stays connected
+    // to its driver and watch() also restores the delegate when the stack is idle.
+    let transition = nav.transitionCoordinator
+    if let back = nav.topViewController { ListRowSelection.clear(in: back, along: transition) }
+    guard let transition, transition.viewController(forKey: .from) === popped else { return }
+    transition.animate(alongsideTransition: nil) { [weak self] _ in
+      if let self { completion(self) }
+    }
   }
   override func responds(to selector: Selector!) -> Bool {
     super.responds(to: selector) || original?.responds(to: selector) == true
@@ -403,7 +444,7 @@ struct PageEdgeAction: UIViewControllerRepresentable {
   }
   func navigationController(_ nav: UINavigationController, animationControllerFor operation: UINavigationController.Operation,
     from fromVC: UIViewController, to toVC: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-    if operation == .pop { return animator }
+    if operation == .pop, fromVC === source { return animator }
     return original?.navigationController?(nav, animationControllerFor: operation, from: fromVC, to: toVC)
   }
   func navigationController(_ nav: UINavigationController,

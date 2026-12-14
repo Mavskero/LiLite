@@ -78,7 +78,7 @@ struct RetainedDeck<Choice:Hashable,Content:View>:View {
   @State private var center:Choice?
   @State private var pageWidth: CGFloat = 0
   /// No finger and no scroll animation on the pager, and the last request to put it back on a
-  /// page (`settleIfBetween`).
+  /// page (`settleIfNeeded`).
   @State private var resting = true
   @State private var settleRequest = 0
   init(choices:[Choice], selection:Binding<Choice>, swipe:Bool=true, progress:Binding<CGFloat>?=nil,
@@ -115,18 +115,19 @@ struct RetainedDeck<Choice:Hashable,Content:View>:View {
       withTransaction(still) { proxy.scrollTo(selection, anchor: .leading) }
     }
   }
-  /// A pager at rest lies on a page. Left between two (a width that changed and came back while
-  /// the page sat under an animated transition: the offset kept moving to where the passing
-  /// width put the page, 1726 / 867 = 1.991 pages), it goes onto the selected one once it has
-  /// been still a moment.
-  private func settleIfBetween(_ position: CGFloat, _ proxy: ScrollViewProxy) {
-    guard resting, abs(position - position.rounded()) > 0.002 else { return }
-    settleRequest += 1
+  /// A restored offset can land exactly on a neighbour without any scroll phase
+  /// change. Only the selected page accepts taps, so merely rounding to a whole
+  /// page would leave a perfectly aligned but untappable feed.
+  private func settleIfNeeded(_ position: CGFloat, _ proxy: ScrollViewProxy) {
+    guard resting else { return }
+    settleRequest &+= 1
+    let target = selection
+    guard let index = choices.firstIndex(of: target), abs(position - CGFloat(index)) > 0.002 else { return }
     let request = settleRequest
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-      guard request == settleRequest, resting else { return }
+      guard request == settleRequest, resting, selection == target else { return }
       var still = Transaction(); still.disablesAnimations = true
-      withTransaction(still) { proxy.scrollTo(selection, anchor: .leading) }
+      withTransaction(still) { proxy.scrollTo(target, anchor: .leading) }
     }
   }
   var body:some View {
@@ -163,15 +164,24 @@ struct RetainedDeck<Choice:Hashable,Content:View>:View {
         .piliOnScrollGeometryChange(for: CGFloat.self) { g in
           g.containerSize.width > 0 ? g.contentOffset.x / g.containerSize.width : 0
         } action: { _, value in
-          settleIfBetween(value, proxy)
+          settleIfNeeded(value, proxy)
           onProgress?(min(max(0, value), CGFloat(max(0, choices.count - 1))))
         }
-        .onAppear { if scrolled == nil { scrolled = selection } }
+        .onAppear {
+          resting = true
+          if scrolled == nil { scrolled = selection }
+          else if scrolled != selection { realign(proxy) }
+        }
+        .onDisappear { settleRequest &+= 1 }
         // Commit only once the pager rests, so a tapped jump across several pages does not
         // feed intermediate pages back into the selection mid-animation.
-        .piliOnScrollPhaseChange { _, phase, _ in
+        .piliOnScrollPhaseChange { _, phase, geometry in
           resting = phase == .idle
-          if phase == .idle, let value = scrolled, value != selection { selection = value }
+          guard resting else { settleRequest &+= 1; return }
+          if let value = scrolled, value != selection, choices.contains(value) { selection = value }
+          if geometry.containerSize.width > 0 {
+            settleIfNeeded(geometry.contentOffset.x / geometry.containerSize.width, proxy)
+          }
         }
         .onChange(of: selection) { _, value in
           guard scrolled != value else { return }
