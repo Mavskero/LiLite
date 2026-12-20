@@ -5,6 +5,24 @@ import Foundation
 final class ArtworkTransfer: APIRedirectPolicy, @unchecked Sendable {
   typealias Body = (Data, HTTPURLResponse)
 
+  struct HTTPError: LocalizedError {
+    let status: Int
+    var errorDescription: String? { "图片请求失败（HTTP \(status)）" }
+  }
+
+  static func canRetry(_ error: Error) -> Bool {
+    if let http = error as? HTTPError {
+      return http.status == 408 || (500...599).contains(http.status)
+    }
+    guard let network = error as? URLError else { return error is CancellationError }
+    switch network.code {
+    case .timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost,
+      .cannotFindHost, .dnsLookupFailed, .cancelled, .cannotDecodeContentData, .badServerResponse:
+      return true
+    default: return false
+    }
+  }
+
   private final class Pending {
     let limit: Int
     let completion: CheckedContinuation<Body, Error>
@@ -39,9 +57,16 @@ final class ArtworkTransfer: APIRedirectPolicy, @unchecked Sendable {
   func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
     didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
     let id = dataTask.taskIdentifier
-    guard let item = pending[id], let http = response as? HTTPURLResponse, http.statusCode == 200,
-      response.expectedContentLength <= item.limit else {
+    guard let item = pending[id], let http = response as? HTTPURLResponse else {
       pending.removeValue(forKey: id)?.completion.resume(throwing: URLError(.badServerResponse))
+      completionHandler(.cancel)
+      return
+    }
+    guard http.statusCode == 200, response.expectedContentLength <= item.limit else {
+      pending.removeValue(forKey: id)
+      let error: Error = http.statusCode == 200
+        ? URLError(.dataLengthExceedsMaximum) : HTTPError(status: http.statusCode)
+      item.completion.resume(throwing: error)
       completionHandler(.cancel)
       return
     }

@@ -48,7 +48,7 @@ actor ArtworkStore {
   }
   private var flights: [Key: Flight] = [:]
   private var cachedImages: [Key: WeakImage] = [:]
-  private static func limit() -> Int {
+  fileprivate static func limit() -> Int {
     guard let n = UserDefaults.standard.object(forKey: key) as? NSNumber else { return standard }
     let value = n.doubleValue
     return value.isFinite && value >= 0 && value <= Double(maximum) ? Int(value) : standard
@@ -121,7 +121,32 @@ actor ArtworkStore {
     }
     cachedSession = Self.session(cache)
   }
-  func image(_ url: URL, pixels: Int = 2048, maximum: Int = 16 * ArtworkStore.mib) async throws
+  /// Keep the original as an immediate fallback for an unsupported CDN transform.
+  /// After that, retry just one URL, preferring the smaller one for transient errors.
+  func thumbnail(_ url: URL, original: URL, pixels: Int) async throws -> UIImage {
+    var retryURL = original
+    if url != original {
+      do { return try await image(url, pixels: pixels, thumbnail: true) }
+      catch {
+        try Task.checkCancellation()
+        if ArtworkTransfer.canRetry(error) { retryURL = url }
+      }
+    }
+    var target = original
+    var delays = [550, 1800].makeIterator()
+    while true {
+      do { return try await image(target, pixels: pixels, thumbnail: true) }
+      catch {
+        try Task.checkCancellation()
+        guard target != retryURL || ArtworkTransfer.canRetry(error),
+          let delay = delays.next() else { throw error }
+        target = retryURL
+        try await Task.sleep(for: .milliseconds(delay))
+      }
+    }
+  }
+  func image(_ url: URL, pixels: Int = 2048, maximum: Int = 16 * ArtworkStore.mib,
+             thumbnail: Bool = false) async throws
     -> UIImage
   {
     try Task.checkCancellation()
@@ -145,7 +170,8 @@ actor ArtworkStore {
     } else {
       let session = publicFile && configured > 0 ? cachedSession : privateSession
       let task = Task.detached(priority: .utility) {
-        try await Self.decode(url, session: session, pixels: key.pixels, maximum: maximum)
+        try await Self.decode(url, session: session, pixels: key.pixels, maximum: maximum,
+          timeout: thumbnail ? 6 : 20)
       }
       flight = Flight(id: UUID(), task: task, publicFile: publicFile, waiters: [waiter])
       flights[key] = flight
@@ -179,10 +205,11 @@ actor ArtworkStore {
     if flight.waiters.isEmpty { flight.task.cancel(); flights[key] = nil }
     else { flights[key] = flight }
   }
-  private static func decode(_ url: URL, session connection: Connection, pixels: Int, maximum: Int)
+  private static func decode(_ url: URL, session connection: Connection, pixels: Int, maximum: Int,
+                             timeout: TimeInterval)
     async throws -> Decoded
   {
-    var req = URLRequest(url: url, timeoutInterval: 20)
+    var req = URLRequest(url: url, timeoutInterval: timeout)
     req.httpShouldHandleCookies = false
     req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
     let (data, http) = try await connection.transfer.read(req, from: connection.session, limit: maximum)
@@ -196,7 +223,11 @@ actor ArtworkStore {
           kCGImageSourceCreateThumbnailWithTransform: true,
           kCGImageSourceShouldCacheImmediately: true,
         ] as CFDictionary)
-    else { throw URLError(.cannotDecodeContentData) }
+    else {
+      // A 200 response containing damaged bytes can outlive the failed decode in URLCache.
+      connection.session.configuration.urlCache?.removeCachedResponse(for: req)
+      throw URLError(.cannotDecodeContentData)
+    }
     try Task.checkCancellation()
     return Decoded(
       image: UIImage(cgImage: image), cost: image.bytesPerRow * image.height,
@@ -207,32 +238,37 @@ actor ArtworkStore {
   }
 }
 
-/// Decodes artwork ahead of the rows that will show it, one picture at a time at low priority,
-/// so a row scrolling in draws its picture in its first frame instead of a placeholder that
-/// fades (and renders again) once the image arrives.
+/// Keep a short lookahead. A stalled CDN request shouldn't block the next row,
+/// and a failed, evicted or dropped request must be eligible on the next pass.
 actor ArtworkPrefetch {
   static let shared = ArtworkPrefetch()
-  private var queue: [(url: URL, pixels: Int)] = []
-  private var requested = Set<String>()
-  private var running = false
-  func prefetch(_ pictures: [String], pixels: Int, quality: Int) async {
+  private struct Request: Hashable {
+    let url: URL, pixels: Int
+  }
+  private var queue: [Request] = []
+  private var active = Set<Request>()
+  func prefetch(_ pictures: [String], pixels: Int, quality: Int) {
+    guard ArtworkStore.limit() > 0 else { return }
     for picture in pictures {
-      let key = "\(pixels)|\(quality)|\(picture)"
-      guard !requested.contains(key), let cover = httpsURL(picture) else { continue }
+      guard let cover = httpsURL(picture), ArtworkCacheRules.publicFile(cover) else { continue }
       let url = GalleryPicture(cover).display(quality: quality)
-      guard ArtworkStore.cachedImage(url, pixels: pixels) == nil else { continue }
-      requested.insert(key)
-      queue.append((url, pixels))
+      let request = Request(url: url, pixels: pixels)
+      guard !active.contains(request), !queue.contains(request),
+        ArtworkStore.cachedImage(url, pixels: pixels) == nil else { continue }
+      queue.append(request)
     }
-    if requested.count > 800 { requested.removeAll() }
-    // Only the newest requests matter: rows far behind the screen were scrolled past already.
     if queue.count > 16 { queue.removeFirst(queue.count - 16) }
-    guard !running, !queue.isEmpty else { return }
-    running = true
-    defer { running = false }
-    while !queue.isEmpty {
+    startNext()
+  }
+  private func startNext() {
+    while active.count < 2, !queue.isEmpty {
       let next = queue.removeFirst()
-      _ = try? await ArtworkStore.shared.image(next.url, pixels: next.pixels)
+      active.insert(next)
+      Task(priority: .utility) {
+        _ = try? await ArtworkStore.shared.image(next.url, pixels: next.pixels, thumbnail: true)
+        active.remove(next)
+        startNext()
+      }
     }
   }
 }
@@ -240,6 +276,7 @@ actor ArtworkPrefetch {
 /// The size bucket and the running load of one artwork view, unobserved: as `@State` the
 /// measured size alone re-rendered every new cell once more before its image could show.
 @MainActor private final class ArtworkLoad {
+  var visible = false
   var pixels: Int?
   var task: Task<Void, Never>?
   var running: (url: URL, pixels: Int)?
@@ -257,13 +294,15 @@ actor ArtworkPrefetch {
 
 struct RemoteArtwork<Content: View>: View {
   let url: URL?, content: (AsyncImagePhase) -> Content
+  private let thumbnailOriginal: URL?
   @Environment(\.displayScale) private var displayScale
   @State private var load = ArtworkLoad()
   @State private var delivered: URL?
   @State private var deliveredPixels = 0
   @State private var phase = AsyncImagePhase.empty
-  init(url: URL?, @ViewBuilder content: @escaping (AsyncImagePhase) -> Content) {
+  init(url: URL?, thumbnailOriginal: URL? = nil, @ViewBuilder content: @escaping (AsyncImagePhase) -> Content) {
     self.url = url
+    self.thumbnailOriginal = thumbnailOriginal
     self.content = content
   }
   init<A: View, B: View>(
@@ -271,6 +310,7 @@ struct RemoteArtwork<Content: View>: View {
     @ViewBuilder placeholder: @escaping () -> B
   ) where Content == _ConditionalContent<A, B> {
     self.url = url
+    self.thumbnailOriginal = nil
     @ViewBuilder func render(_ p: AsyncImagePhase) -> Content {
       if let img = p.image { content(img) } else { placeholder() }
     }
@@ -281,30 +321,43 @@ struct RemoteArtwork<Content: View>: View {
     let cached = current.image == nil
       ? (load.held(url) ?? ArtworkStore.cachedImage(url, pixels: load.pixels ?? 384)) : nil
     content(cached.map { .success(Image(uiImage: $0)) } ?? current)
+      .background {
+        // Only failed thumbnails listen for recovery. A working feed has no
+        // per-card network observers and a permanent error never starts a loop.
+        if thumbnailOriginal != nil, cached == nil, let error = current.error,
+          ArtworkTransfer.canRetry(error) {
+          Color.clear.allowsHitTesting(false)
+            .onReceive(NotificationCenter.default.publisher(for: MediaNetwork.shared.reconnected)) { _ in
+              start(drawn: nil)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+              start(drawn: nil)
+            }
+        }
+      }
       .onGeometryChange(for: Int.self) { geometry in
         ArtworkCacheRules.pixels(width: geometry.size.width, height: geometry.size.height, scale: displayScale)
       } action: { pixels in
         load.pixels = pixels
-        start()
+        start(drawn: cached)
       }
-      .onChange(of: url) { _, _ in start() }
-      .onAppear { start() }
-      .onDisappear { load.cancel() }
+      .onChange(of: url) { _, _ in start(drawn: cached) }
+      .onAppear { load.visible = true; start(drawn: cached) }
+      .onDisappear { load.visible = false; load.cancel() }
   }
   /// Shows the best cached size at once and otherwise loads it; writes state only when what is
   /// drawn changes (a warm image the body already picked needs no second render).
-  private func start() {
+  private func start(drawn: UIImage?) {
     // Do not begin a provisional 384px request before geometry supplies the actual bucket.
-    guard let pixels = load.pixels else { return }
+    guard load.visible, let pixels = load.pixels else { return }
     guard let url else { load.cancel(); return }
     if let running = load.running, running.url != url { load.cancel() }
     if delivered == url, phase.image != nil, deliveredPixels >= pixels { return }
     if let warm = ArtworkStore.cachedImage(url, pixels: pixels) {
-      // What the body drew before the size was known: the held image or the cache's pick.
-      let drawn = delivered == url && phase.image != nil
-        ? nil : (load.held(url) ?? ArtworkStore.cachedImage(url, pixels: 384))
+      // Compare with the image actually passed to content. Prefetch may have populated
+      // the cache between body and this callback, while the view still shows a placeholder.
+      load.cancel()
       load.hold(warm, for: url)
-      // The body already draws this very image: holding it is enough, no second render.
       if drawn !== warm {
         phase = .success(Image(uiImage: warm)); delivered = url; deliveredPixels = pixels
       }
@@ -315,7 +368,12 @@ struct RemoteArtwork<Content: View>: View {
     load.running = (url, pixels)
     load.task = Task { @MainActor in
       do {
-        let result = try await ArtworkStore.shared.image(url, pixels: pixels)
+        let result: UIImage
+        if let thumbnailOriginal {
+          result = try await ArtworkStore.shared.thumbnail(url, original: thumbnailOriginal, pixels: pixels)
+        } else {
+          result = try await ArtworkStore.shared.image(url, pixels: pixels)
+        }
         guard !Task.isCancelled else { return }
         // Fade freshly decoded artwork in instead of letting it pop over the placeholder.
         withAnimation(.easeOut(duration: 0.18)) {

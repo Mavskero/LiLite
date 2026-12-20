@@ -3,7 +3,6 @@ import SwiftUI
 struct SiteThumbnail<Content: View>: View {
   let url: URL?, content: (AsyncImagePhase) -> Content
   @Environment(\.imageDisplay) private var display
-  @State private var failed: URL?
   init(url: URL?, @ViewBuilder content: @escaping (AsyncImagePhase) -> Content) {
     self.url = url
     self.content = content
@@ -21,13 +20,8 @@ struct SiteThumbnail<Content: View>: View {
   var body: some View {
     let quality = (display ?? .stored).quality
     let small = url.map { GalleryPicture($0).display(quality: quality) }
-    let fetch = failed == small ? url : small
-    RemoteArtwork(url: fetch) { phase in
-      content(phase).modifier(NightImage(loaded: phase.image != nil)).onChange(
-        of: phase.error != nil, initial: true
-      ) { _, bad in
-        if bad, let fetch, fetch != url { failed = fetch }
-      }
+    RemoteArtwork(url: small, thumbnailOriginal: url) { phase in
+      content(phase).modifier(NightImage(loaded: phase.image != nil))
     }
   }
 }
