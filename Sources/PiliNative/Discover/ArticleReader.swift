@@ -118,7 +118,7 @@ extension BiliAPI {
       "/x/polymer/web-dynamic/v1/opus/detail",
       try await sign([
         "id": opus, "timezone_offset": String(-TimeZone.current.secondsFromGMT() / 60),
-        "features": "htmlNewStyle,articleEnhance,cardsEnhance,ugcDelete,editable",
+        "features": "htmlNewStyle,articleEnhance,cardsEnhance,ugcDelete,editable,eva3CardOpus",
       ]), expectedAccount: expectedAccount)
     if let aid = ReadingDocument.number((d["fallback"] as? Map)?["id"]), aid > 0 {
       return try await reading(
@@ -227,6 +227,7 @@ struct ArticleReader: View {
   }
   @EnvironmentObject private var accounts: AccountContext
   @State private var doc: ReadingDocument?
+  @State private var displayedRequest: String?
   @State private var pictures: [GalleryPicture] = []
   @State private var pictureIndices: [GalleryPicture: Int] = [:]
   @State private var error: String?
@@ -424,6 +425,7 @@ struct ArticleReader: View {
   }
   var body: some View {
     let reader = accounts.state.active
+    let request = "\(isNotebook):\(id ?? 0):\(opus ?? ""):\(retry):\(reader ?? "")"
     ScrollViewReader { proxy in
       Group {
         if let doc {
@@ -547,7 +549,10 @@ struct ArticleReader: View {
     } message: {
       Text(actionError ?? "")
     }
-    .task(id: "\(id ?? 0):\(opus ?? ""):\(retry):\(reader ?? "")") {
+    .task(id: request) {
+      // A pushed detail page runs this task again on return. Keep the existing
+      // stack (scroll position and disclosures) unless the request has changed.
+      if displayedRequest == request, let doc, doc.restriction == nil { return }
       doc = nil
       pictures = []
       pictureIndices = [:]
@@ -573,6 +578,7 @@ struct ArticleReader: View {
         pictures = photos
         pictureIndices = indices
         doc = r
+        displayedRequest = request
         if focusComments && !focused && r.commentID != nil {
           focused = true
           try? await Task.sleep(for: .milliseconds(350))
@@ -736,40 +742,64 @@ struct ArticleReader: View {
     }
   }
   @ViewBuilder private func resourceCard(_ c: ArticleResource) -> some View {
-    let label = HStack {
-      if let u = c.cover {
-        SiteThumbnail(url: u) {
-          $0.resizable().scaledToFill()
-        } placeholder: {
-          Color.clear
-        }.frame(width: 84, height: 58).clipped().cornerRadius(6)
+    if let preview = c.opusPreview {
+      ArticleOpusCard(card: c, preview: preview) {
+        if let target = c.target {
+          resourceLink(target) {
+            Text("详情").font(.subheadline.weight(.medium)).foregroundStyle(.tint)
+              .frame(minWidth: 48, minHeight: 44).contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("查看\(c.title)的详情")
+        }
       }
-      VStack(alignment: .leading) {
-        Text(c.title).font(.headline)
-        if !c.detail.isEmpty { Text(c.detail).font(.caption).foregroundStyle(.secondary) }
+    } else {
+      resourceLink(c.target) {
+        HStack {
+          if let u = c.cover {
+            SiteThumbnail(url: u) {
+              $0.resizable().scaledToFill()
+            } placeholder: {
+              Color.clear
+            }.frame(width: 84, height: 58).clipped().cornerRadius(6)
+          }
+          VStack(alignment: .leading) {
+            Text(c.title).font(.headline)
+            if !c.detail.isEmpty { Text(c.detail).font(.caption).foregroundStyle(.secondary) }
+          }
+          if c.target != nil {
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.forward").font(.caption.bold()).foregroundStyle(.secondary)
+          }
+        }.frame(maxWidth: .infinity, minHeight: 28, alignment: .leading).padding(8)
+          .background(.quaternary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+          .contentShape(Rectangle())
       }
-    }.frame(maxWidth: .infinity, alignment: .leading).padding(8).background(
-      .quaternary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    switch c.target {
+    }
+  }
+  @ViewBuilder private func resourceLink<Label: View>(
+    _ target: RichNode.Target?, @ViewBuilder label: () -> Label
+  ) -> some View {
+    switch target {
     case .route(let r):
       LazyLink {
         LinkDestination(item: r)
       } label: {
-        label
+        label()
       }
     case .vote(let id):
       NavigationLink {
         VoteView(id: id, dynamic: doc?.opus ?? "0")
       } label: {
-        label
+        label()
       }
     case .url(let url):
       NavigationLink {
         SitePage(url: url)
       } label: {
-        label
+        label()
       }
-    default: label
+    default: label()
     }
   }
   private func articlePhoto(_ p: GalleryPicture, _ alt: String) -> some View {
@@ -777,6 +807,59 @@ struct ArticleReader: View {
       VStack(spacing: 4) {
         GalleryThumb(photo: p)
         if !alt.isEmpty { Text(alt).piliFont(.caption).foregroundStyle(.secondary) }
+      }
+    }
+  }
+}
+private struct ArticleOpusCard<Details: View>: View {
+  let card: ArticleResource, preview: ArticleResource.OpusPreview
+  @ViewBuilder let details: () -> Details
+  @State private var expanded = false
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 4) {
+        Button {
+          expanded.toggle()
+        } label: {
+          HStack(spacing: 8) {
+            Image(systemName: expanded ? "chevron.down" : "chevron.forward")
+              .font(.caption.bold()).foregroundStyle(.secondary).frame(width: 14)
+            Text(card.title).font(.headline).multilineTextAlignment(.leading)
+          }
+          .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(card.title)
+        .accessibilityValue(expanded ? "已展开" : "已收起")
+        details()
+      }
+      if expanded {
+        VStack(alignment: .leading, spacing: 8) {
+          if !preview.text.isEmpty { Text(preview.text).textSelection(.enabled) }
+          if !preview.pictures.isEmpty { gallery }
+          if !card.detail.isEmpty { Text(card.detail).font(.caption).foregroundStyle(.secondary) }
+        }.padding(.bottom, 12)
+      }
+    }
+    .padding(.horizontal, 12)
+    .background(.quaternary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+  }
+  private var gallery: some View {
+    let pictures = preview.pictures
+    let columns = pictures.count == 4 ? 2 : min(3, pictures.count)
+    return LazyVGrid(
+      columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 6), count: columns),
+      spacing: 6
+    ) {
+      ForEach(pictures.indices, id: \.self) { index in
+        GalleryLink(pictures, index: index) {
+          Color.clear.aspectRatio(preview.aspect, contentMode: .fit)
+            .overlay { GalleryThumb(photo: pictures[index]) }
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("查看第 \(index + 1) 张图片，共 \(pictures.count) 张")
       }
     }
   }

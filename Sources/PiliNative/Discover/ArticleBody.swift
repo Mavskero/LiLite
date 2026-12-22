@@ -14,7 +14,12 @@ struct ArticleSpan: Equatable {
   }
 }
 struct ArticleResource: Equatable {
+  struct OpusPreview: Equatable {
+    let text: String, pictures: [GalleryPicture]
+    let aspect: Double
+  }
   var title: String, detail: String = "", cover: URL?, target: RichNode.Target?
+  var opusPreview: OpusPreview? = nil
   static func parse(_ card: [String: Any]) -> [Self] {
     typealias M = [String: Any]
     func text(_ value: Any?) -> String? {
@@ -34,13 +39,56 @@ struct ArticleResource: Equatable {
       }
       return nil
     }
-    func id(_ value: Any?) -> Int64? {
-      text(value).flatMap(Int64.init).flatMap { $0 > 0 ? $0 : nil }
+    func positiveInteger(_ value: Any?) -> Int64? {
+      if let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+      guard let s = text(value), s.utf8.allSatisfy({ (48...57).contains($0) }),
+        let n = Int64(s), n > 0 else { return nil }
+      return n
     }
     let raw = card["type"] as? String ?? ""
     let k = raw.replacingOccurrences(of: "LINK_CARD_TYPE_", with: "").lowercased()
-    guard let c = card[k] as? M else { return [] }
+    let isOpus = k == "eva3_opus" || k == "opus"
+    guard let c = card[k] as? M ?? (isOpus ? card : nil) else { return [] }
     let f = c["info"] as? M ?? c
+    if isOpus {
+      // The compact variant can carry just link_show_text and the outer oid.
+      // Try each field independently: an empty string or JSON null is not a link.
+      let title = [
+        f["title"], f["link_show_text"], c["title"], c["link_show_text"], card["title"],
+        f["name"], f["text"],
+      ].lazy.compactMap(text).first
+      var target = [
+        f["jump_url"], f["jump_uri"], c["jump_url"], c["jump_uri"], c["resource_url"],
+        f["resource_url"], card["jump_url"], card["resource_url"],
+      ].lazy.compactMap(route).first
+      let restricted = [f, c, card].contains { value in
+        value["is_only_fans"] as? Bool == true || value["block"] is M
+      }
+      if !restricted, target == nil {
+        let ids = [f["opus_id"], c["opus_id"], card["oid"], f["id"], c["id"]]
+        if let oid = ids.lazy.compactMap(positiveInteger).first { target = .route(.opus(String(oid))) }
+      }
+      guard title != nil || target != nil else { return [] }
+      var resource = Self(title: title ?? "查看动态", cover: nil, target: target)
+      guard !restricted else { return [resource] }
+      let media = f["pics"] as? [M] ?? []
+      let pictures = media.compactMap(GalleryPicture.init)
+      let summary = text(f["content"]) ?? text(f["summary"]) ?? text(f["desc"]) ?? ""
+      let author = text(f["author_name"]) ?? text((f["author"] as? M)?["name"])
+      resource.detail = [author, text(f["view"]), text(f["reply"])].compactMap { $0 }
+        .joined(separator: " · ")
+      let cover = text(f["cover"]) ?? (f["covers"] as? [String])?.first
+      resource.cover = pictures.first?.url ?? cover.flatMap(GalleryPicture.source)
+      if !pictures.isEmpty || !summary.isEmpty {
+        // Reserve the row height before images arrive. Opus dimensions can be strings.
+        let width = positiveInteger(media.first?["width"]) ?? 0
+        let height = positiveInteger(media.first?["height"]) ?? 0
+        let aspect = width > 0 && height > 0 ? Double(width) / Double(height) : 1
+        resource.opusPreview = .init(
+          text: summary, pictures: pictures, aspect: min(2, max(0.75, aspect)))
+      }
+      return [resource]
+    }
     if k == "goods" {
       return (c["items"] as? [M] ?? []).compactMap { i in
         guard let n = text(i["name"]) else { return nil }
@@ -56,12 +104,12 @@ struct ArticleResource: Equatable {
       text(f["title"] ?? f["name"] ?? f["text"] ?? f["link_show_text"] ?? user?["name"])
       ?? (k == "vote" || k == "eva3_vote" ? "投票" : nil)
     guard let title else { return [] }
-    var target = route(f["jump_url"] ?? f["jump_uri"] ?? c["resource_url"])
+    var target = route(f["jump_url"]) ?? route(f["jump_uri"]) ?? route(c["resource_url"])
     switch k {
-    case "vote", "eva3_vote": if let n = id(f["vote_id"] ?? card["oid"]) { target = .vote(n) }
-    case "eva3_user": if let n = id(user?["mid"]) { target = .route(.creator(n)) }
-    case "music": if target == nil, let n = id(f["id"]) { target = .route(.song(n)) }
-    case "live": if target == nil, let n = id(f["id"]) { target = .route(.room(n)) }
+    case "vote", "eva3_vote": if let n = positiveInteger(f["vote_id"] ?? card["oid"]) { target = .vote(n) }
+    case "eva3_user": if let n = positiveInteger(user?["mid"]) { target = .route(.creator(n)) }
+    case "music": if target == nil, let n = positiveInteger(f["id"]) { target = .route(.song(n)) }
+    case "live": if target == nil, let n = positiveInteger(f["id"]) { target = .route(.room(n)) }
     case "item_null": target = nil
     default: break
     }
