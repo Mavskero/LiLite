@@ -280,7 +280,6 @@ struct FeedView: View {
       .navigationTitle("首页")
       .toolbarTitleDisplayMode(.inline)
       .piliRemovingToolbarTitle()
-      .navigationDestination(for: Video.self) { DetailView(initial: $0) }
     }
   }
   /// Each channel page runs under the frosted header: its top `under` points are safe area, so
@@ -839,12 +838,15 @@ private struct VideoShelf: View, Equatable {
     .archiveCover(v) { feedbackMenus(v) }
     .disabled(sending)
   }
-  /// A video opens by value, through the stack's `navigationDestination(for: Video.self)`: a link
-  /// carrying its own destination per card was the heaviest part of a card to make, and an
-  /// iPad's grid makes five at a time as a row scrolls in (80–110 ms frames mid-fling).
+  /// After a pop SwiftUI can lose the feed's Video destination while the grid stays on screen.
+  /// Give each link its own destination, but only build the player when the link opens.
   @ViewBuilder private func cardLink(_ v: Video) -> some View {
     if v.recommendLink == nil, zoomStyle(for: v) == .custom {
-      NavigationLink(value: v) { HomeVideoCard(video: v).modifier(CardZoomSource()) }
+      NavigationLink {
+        DeferredPage { DetailView(initial: v) }
+      } label: {
+        HomeVideoCard(video: v).modifier(CardZoomSource())
+      }
     } else {
       LazyLink(zoomStyle: zoomStyle(for: v)) { destination(v) } label: { HomeVideoCard(video: v) }
     }
