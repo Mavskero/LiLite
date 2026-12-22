@@ -80,7 +80,7 @@ private let debugAnimationSpeed = ProcessInfo.processInfo.environment["PILI_ANIM
   private static let refreshed = NSHashTable<UINavigationController>.weakObjects()
   private static var scrollKey: UInt8 = 0
   static func install(_ nav: UINavigationController) {
-    guard let delegate = nav.delegate, !(delegate is LeadingPopTransition) else { return }
+    guard let delegate = nav.delegate else { return }
     if objc_getAssociatedObject(nav, &scrollKey) == nil {
       objc_setAssociatedObject(nav, &scrollKey, ScrollRebound(host: nav.view), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
@@ -119,8 +119,7 @@ private let debugAnimationSpeed = ProcessInfo.processInfo.environment["PILI_ANIM
     let contentState = nav.piliContentPopGesture?.state
     let interactive = operation == .pop && (state == .began || state == .changed || contentState == .began
       || contentState == .changed || nav.transitionCoordinator?.isInteractive == true)
-    // 一镜到底: a page opened from a card grows out of it, and a tap on Back shrinks it back in.
-    // The system's own edge swipe keeps its finger-following slide.
+    // Edge Back starts the same animation as tapping Back, after the finger lifts.
     if operation == .push, let zoom = CardZoom.pushAnimator(to: toVC) { return zoom }
     // The system's zoom (卡片展开 → 系统缩放) carries its pages both ways.
     if CardZoom.systemZoom(operation == .push ? toVC : fromVC) { return nil }

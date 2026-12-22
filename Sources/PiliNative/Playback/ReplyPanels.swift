@@ -122,8 +122,7 @@ private struct ReplyPanelDrag: ViewModifier {
   @State private var fromHeader = false
   @State private var height: CGFloat = 600
   @State private var locked = false
-  /// This drag began as a page turn inside the panel; it never becomes a close, even once the
-  /// pager reaches its first page mid-swipe.
+  /// A drag claimed by edge Back or the inner pager never becomes a panel drag mid-swipe.
   @State private var passed = false
   @GestureState private var touching = false
   func body(content: Content) -> some View {
@@ -148,10 +147,12 @@ private struct ReplyPanelDrag: ViewModifier {
             let w = g.translation.width, h = g.translation.height
             if passed { return }
             if axis == nil {
-              if w > 0, abs(w) > abs(h) * 1.4, locked {
+              if EdgeBackTouch.active, abs(w) > abs(h) {
                 passed = true
                 return
-              } else if w > 0, abs(w) > abs(h) * 1.4 {
+              }
+              if w > 0, abs(w) > abs(h) * 1.4 {
+                if locked { passed = true; return }
                 axis = .horizontal
               } else if h > 0, abs(h) > abs(w), g.startLocation.y <= Self.header {
                 axis = .vertical

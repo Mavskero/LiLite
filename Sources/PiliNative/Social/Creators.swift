@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct Creator: Decodable, Identifiable {
+struct Creator: Decodable, Identifiable, Hashable {
   let mid: Int64
   let uname: String?
   let face: String?
@@ -105,13 +105,14 @@ struct RelationsList: View {
   @State private var issue: String?
   @State private var draft = ""
   @State private var query = ""
+  @State private var selectedCreator: Creator?
   var body: some View {
     let list = PageList(empty: fans ? "暂无粉丝" : "暂无关注") { p in
       try await BiliAPI.shared.connections(
         uid: uid, fans: fans, page: Int(p ?? "1") ?? 1, term: query, order: order, expectedAccount: accounts.state.active ?? "")
     } row: { person in
       HStack {
-        CreatorLink(person: person)
+        CreatorLink(person: person, selection: $selectedCreator)
         if !fans && uid == accounts.state.active { CreatorQuickRelation(mid: person.mid, knownFollowing: true) }
       }.swipeActions(edge: .trailing, allowsFullSwipe: false) {
         if fans && uid == accounts.state.active {
@@ -124,6 +125,7 @@ struct RelationsList: View {
       }
     }
     .id("\(query):\(revision):\(fans || !query.isEmpty ? 0 : order):\(accounts.state.active ?? "")")
+    .creatorSpaceDestination($selectedCreator)
     .navigationTitle((remoteName.map { $0 + "的" } ?? "") + (fans ? "粉丝" : "关注"))
     .task(id: uid + ":" + (accounts.state.active ?? "")) {
       let actor = accounts.state.active
@@ -171,9 +173,12 @@ struct RelationsList: View {
 }
 struct CreatorLink: View {
   let person: Creator
+  @Binding var selection: Creator?
   var body: some View {
-    PlainRowLink {
-      CreatorSpace(mid: person.mid, name: person.uname ?? "用户空间")
+    // A List row with a separate follow button doesn't reliably activate a NavigationLink.
+    Button {
+      TouchFeedback.light()
+      selection = person
     } label: {
       HStack(spacing: 12) {
         SiteThumbnail(url: httpsURL(person.face ?? "")) {
@@ -190,7 +195,16 @@ struct CreatorLink: View {
         Spacer(minLength: 0)
       }
       .padding(.vertical, 2).contentShape(Rectangle())
-    }.piliTapFeedback()
+    }
+    .buttonStyle(.plain)
+  }
+}
+extension View {
+  /// Keep the destination outside the list's lazily constructed rows.
+  func creatorSpaceDestination(_ selection: Binding<Creator?>) -> some View {
+    navigationDestination(item: selection) { person in
+      CreatorSpace(mid: person.mid, name: person.uname ?? "用户空间")
+    }
   }
 }
 private struct FollowGroupsView: View {
@@ -206,6 +220,7 @@ private struct ScopedFollowGroups: View {
   @AppStorage("follow.sort") private var order = 0
   @State private var revision = 0
   @State private var removing: FollowGroup?
+  @State private var selectedCreator: Creator?
   @State private var editing: FollowGroup?
   @State private var naming = false
   @State private var busy = false
@@ -253,9 +268,10 @@ private struct ScopedFollowGroups: View {
         expectedAccount: owner, as: [Creator].self)
       return Page(items: rows, next: !rows.isEmpty && (group.count.map { n * 20 < $0 } ?? (rows.count == 20)) ? String(n + 1) : nil)
     } row: { person in HStack {
-      CreatorLink(person: person)
+      CreatorLink(person: person, selection: $selectedCreator)
       CreatorQuickRelation(mid: person.mid, knownFollowing: true)
     } }.id(order).navigationTitle(group.name ?? "分组").toolbar { FollowSortMenu(order: $order) }
+      .creatorSpaceDestination($selectedCreator)
   }
   @MainActor private func perform(_ action: FollowGroupCommand.Edit) async {
     guard !busy else { return }

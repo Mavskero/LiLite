@@ -5,10 +5,8 @@ import UIKit
 /// sliding in from the side. The card's picture travels to the page's hero (the player of a video
 /// page) inside a rounded shape that widens from the card to the screen, the page fading in on it
 /// as soon as it is built; what lay underneath steps back and dims. On the way back the page
-/// shrinks until what plays in its hero lies over the card's picture, and melts into the card. A
-/// swipe from the edge carries the page along under the finger before it springs into the card
-/// (or back out, if the swipe is called off). Everything moves on springs that run in the render
-/// server, so a main thread busy building the page does not make them stutter.
+/// shrinks until what plays in its hero lies over the card's picture, then melts into the card.
+/// The springs run in the render server so building the page does not make them stutter.
 ///
 /// Our own push / pop transition rather than the system zoom transition: SwiftUI has no way to
 /// limit that one's drag-to-dismiss (UIKit's `interactiveDismissShouldBegin` has no SwiftUI
@@ -76,18 +74,7 @@ import UIKit
     if UIAccessibility.isReduceMotionEnabled { return CardZoomFade(opening: false) }
     return CardZoomTransition(origin: origin, opening: false)
   }
-  /// The same way back, carried by a finger that went down at `touch` (in the navigation
-  /// controller's view): feed it with `drag` and `end`.
-  static func interactivePop(from page: UIViewController, touch: CGPoint, rtl: Bool) -> CardZoomTransition? {
-    guard !UIAccessibility.isReduceMotionEnabled, let origin = origins.object(forKey: page) else { return nil }
-    let transition = CardZoomTransition(origin: origin, opening: false)
-    transition.touch = touch
-    transition.direction = rtl ? -1 : 1
-    return transition
-  }
-  /// How far a finger travels to fold a page all the way into its card.
-  static func dragSpan(_ width: CGFloat) -> CGFloat { max(1, min(width, 600)) }
-  /// A page is still opening: a swipe back waits for it (a tap on Back turns it round at once).
+  /// Do not dismiss a containing sheet while a page is opening.
   /// An opening runs well under a second; one still marked after two never called back (its
   /// animator cut short by a rotation or the app leaving), and would hold Back off for good.
   static var busy: Bool {
@@ -98,8 +85,7 @@ import UIKit
     return false
   }
   private static let systemPages = NSHashTable<UIViewController>.weakObjects()
-  /// Whether the system's zoom opened `page`: it also takes it back, by its own gestures, so no
-  /// motion or swipe of ours may stand in for it.
+  /// A page opened with system zoom uses UIKit's animator on the way back, too.
   static func systemZoom(_ page: UIViewController) -> Bool {
     if systemPages.contains(page) { return true }
     // A page SwiftUI gave a zoom without a tap we saw (VoiceOver, a keyboard).
@@ -344,14 +330,11 @@ private struct ZoomSpring {
   let response: Double, damping: Double
   /// Out of the card: quick off the mark, settling without a bounce at the screen's edges.
   static let open = ZoomSpring(response: 0.44, damping: 0.86)
-  /// Back into the card, and back to the full screen after a swipe that was called off.
   static let close = ZoomSpring(response: 0.38, damping: 0.9)
-  static let back = ZoomSpring(response: 0.36, damping: 0.86)
-  /// `velocity` is relative to the distance left to travel (1 covers it in a second).
-  func timing(velocity: CGFloat = 0) -> UISpringTimingParameters {
+  func timing() -> UISpringTimingParameters {
     let stiffness = pow(2 * .pi / response, 2), friction = 4 * .pi * damping / response
     return UISpringTimingParameters(
-      mass: 1, stiffness: stiffness, damping: friction, initialVelocity: CGVector(dx: velocity, dy: velocity))
+      mass: 1, stiffness: stiffness, damping: friction, initialVelocity: .zero)
   }
 }
 
@@ -554,24 +537,6 @@ private struct ZoomSpring {
       : CGAffineTransform(a: s, b: 0, c: 0, d: s, tx: cover.minX - s * hero.minX, ty: cover.minY - s * hero.minY)
     return ZoomPose(clip: source.frame, radius: source.radius, map: map, dim: 0, under: 1)
   }
-  /// The page under a finger that went down at `touch` and has moved by `translation`: it shrinks
-  /// around the finger and follows it, sideways at once and up and down once it has let go of
-  /// the screen's edges.
-  func dragPose(_ translation: CGPoint, touch: CGPoint, direction: CGFloat) -> (pose: ZoomPose, progress: CGFloat) {
-    let along = max(0, translation.x * direction)
-    // Measured against a phone's reach, not the page's width: on an iPad or an open Duo the page
-    // shrinks under the finger as fast as on a phone, instead of barely moving for a long swipe.
-    let progress = min(1, along / CardZoom.dragSpan(home.width))
-    let k = max(0.4, 1 - 0.85 * progress)
-    let rise = min(1, progress / 0.12)
-    let map = CGAffineTransform(
-      a: k, b: 0, c: 0, d: k, tx: (1 - k) * touch.x + along * direction, ty: (1 - k) * touch.y + translation.y * rise)
-    let ease = min(1, progress * 2)
-    let pose = ZoomPose(
-      clip: home.applying(map), radius: open.radius + (28 - open.radius) * ease, map: map,
-      dim: open.dim * (1 - 0.5 * progress), under: open.under + (1 - open.under) * min(1, progress * 1.5))
-    return (pose, progress)
-  }
   /// Where the page goes when its card is gone: a little smaller, fading where it is.
   func receded(from pose: ZoomPose) -> ZoomPose {
     let k: CGFloat = 0.86
@@ -680,21 +645,12 @@ private struct ZoomSpring {
   }
 }
 
-@MainActor final class CardZoomTransition: NSObject, UIViewControllerAnimatedTransitioning,
-  UIViewControllerInteractiveTransitioning {
+@MainActor final class CardZoomTransition: NSObject, UIViewControllerAnimatedTransitioning {
   private let origin: CardZoomOrigin
   private let opening: Bool
-  fileprivate var touch = CGPoint.zero
-  fileprivate var direction: CGFloat = 1
   private var scene: ZoomScene?
   private var context: UIViewControllerContextTransitioning?
   private var motion: UIViewPropertyAnimator?
-  /// Where the finger has the page, how far it has moved, and a lift that came before UIKit had
-  /// started the transition.
-  private var held: ZoomPose?
-  private var dragged = CGPoint.zero
-  private var lifted: (finish: Bool, velocity: CGPoint)?
-  private var settling = false
   /// The once-a-frame check of an opening page (see `uncover`), and the navigation bar kept out
   /// of sight meanwhile.
   private var ticker: CADisplayLink?
@@ -713,24 +669,9 @@ private struct ZoomSpring {
     if opening {
       open(ctx)
     } else if let start = stageClosing(ctx), let scene {
-      close(scene, from: start, velocity: .zero, delay: 0.2)
+      close(scene, from: start)
     } else {
       ctx.completeTransition(false)
-    }
-  }
-  func startInteractiveTransition(_ ctx: UIViewControllerContextTransitioning) {
-    guard stageClosing(ctx) != nil else {
-      ctx.cancelInteractiveTransition()
-      ctx.completeTransition(false)
-      return
-    }
-    drag(dragged)
-    if let lifted {
-      self.lifted = nil
-      // A flick can lift before UIKit starts the transition. Finished from inside this call, the
-      // fade into the card never called back, the transition never completed, and the stack took
-      // no push again (every card dead until relaunch): finish on the next turn instead.
-      DispatchQueue.main.async { [self] in end(finish: lifted.finish, velocity: lifted.velocity) }
     }
   }
 
@@ -911,75 +852,41 @@ private struct ZoomSpring {
     context = ctx
     return resumed ?? scene.open
   }
-  /// The finger has moved by `translation` since it went down.
-  func drag(_ translation: CGPoint) {
-    dragged = translation
-    guard let scene, !settling else { return }
-    let next = scene.dragPose(translation, touch: touch, direction: direction)
-    scene.apply(next.pose)
-    held = next.pose
-    context?.updateInteractiveTransition(next.progress)
-  }
-  /// The finger has lifted, moving at `velocity`: on into the card, or back out to the screen.
-  func end(finish through: Bool, velocity: CGPoint) {
-    guard let scene else { lifted = (through, velocity); return }
-    guard !settling else { return }
-    settling = true
-    let start = held ?? scene.open
-    if through {
-      context?.finishInteractiveTransition()
-      close(scene, from: start, velocity: velocity, delay: 0.14)
-    } else {
-      context?.cancelInteractiveTransition()
-      let move = UIViewPropertyAnimator(
-        duration: 0, timingParameters: ZoomSpring.back.timing(velocity: Self.pace(velocity, from: start, to: scene.open)))
-      move.addAnimations { scene.apply(scene.open) }
-      move.addCompletion { [self] _ in closed(scene, completed: false) }
-      move.startAnimation()
-      motion = move
-      settle(scene, completed: false, after: 0.6)
-    }
-  }
   /// Into the card from `start`, then the page melts into the card it has all but reached. The
   /// transition ends with that, not with the tail of the spring.
-  private func close(_ scene: ZoomScene, from start: ZoomPose, velocity: CGPoint, delay: TimeInterval) {
+  private func close(_ scene: ZoomScene, from start: ZoomPose) {
     scene.apply(start)
     let target = scene.source.map { scene.cardPose($0, filling: true) } ?? scene.receded(from: start)
-    let move = UIViewPropertyAnimator(
-      duration: 0, timingParameters: ZoomSpring.close.timing(velocity: Self.pace(velocity, from: start, to: target)))
+    let move = UIViewPropertyAnimator(duration: 0, timingParameters: ZoomSpring.close.timing())
     move.addAnimations { scene.apply(target) }
     move.startAnimation()
     motion = move
-    let fadeDelay = scene.source == nil ? 0 : delay
-    settle(scene, completed: true, after: fadeDelay + 0.17)
+    let fadeDelay = scene.source == nil ? 0 : 0.2
+    settle(scene, after: fadeDelay + 0.17)
     Self.fade(after: fadeDelay, over: 0.17) {
       scene.stage.alpha = 0
       scene.shadow.alpha = 0
     } then: { [self] in
       if move.state == .active { move.stopAnimation(true) }
-      closed(scene, completed: true)
+      closed(scene)
     }
   }
   /// Whatever becomes of the animations, the transition ends: one left open keeps the stack from
   /// any other push or pop for good.
-  private func settle(_ scene: ZoomScene, completed: Bool, after delay: TimeInterval) {
+  private func settle(_ scene: ZoomScene, after delay: TimeInterval) {
     DispatchQueue.main.asyncAfter(deadline: .now() + delay + 0.6) { [weak self] in
       guard let self, self.scene === scene else { return }
       if let motion = self.motion, motion.state == .active { motion.stopAnimation(true) }
-      if completed {
-        scene.stage.alpha = 0
-        scene.shadow.alpha = 0
-      } else {
-        scene.apply(scene.open)
-      }
-      self.closed(scene, completed: completed)
+      scene.stage.alpha = 0
+      scene.shadow.alpha = 0
+      self.closed(scene)
     }
   }
-  private func closed(_ scene: ZoomScene, completed requested: Bool) {
+  private func closed(_ scene: ZoomScene) {
     guard self.scene === scene, let ctx = context else { return }
     // UIKit can cancel the pop while the page is already fading into the card.
     // Restore the same page that the navigation stack will keep.
-    let completed = requested && !ctx.transitionWasCancelled
+    let completed = !ctx.transitionWasCancelled
     self.scene = nil
     context = nil
     motion = nil
@@ -1000,13 +907,6 @@ private struct ZoomSpring {
     UIView.animateKeyframes(withDuration: total, delay: 0, options: [linear, .calculationModeLinear]) {
       UIView.addKeyframe(withRelativeStartTime: delay / total, relativeDuration: duration / total, animations: change)
     } completion: { _ in completion?() }
-  }
-  /// The finger's speed along the way from `start` to `target`, relative to that distance.
-  private static func pace(_ velocity: CGPoint, from start: ZoomPose, to target: ZoomPose) -> CGFloat {
-    let dx = target.clip.midX - start.clip.midX, dy = target.clip.midY - start.clip.midY
-    let distance = dx * dx + dy * dy
-    guard distance > 16 else { return 0 }
-    return min(14, max(-4, (velocity.x * dx + velocity.y * dy) / distance))
   }
 }
 

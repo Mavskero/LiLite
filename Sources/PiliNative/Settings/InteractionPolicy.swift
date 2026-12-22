@@ -84,11 +84,6 @@ enum BackSwipe {
   static func armed(distance: Double, width: Double, trigger: Double = defaultTrigger) -> Bool {
     distance >= threshold(width: width, trigger: trigger)
   }
-
-  static func completes(distance: Double, speed: Double, width: Double, trigger: Double = defaultTrigger) -> Bool {
-    (distance >= threshold(width: width, trigger: trigger) && speed > -200)
-      || (distance >= min(24, trigger) && speed > 500)
-  }
 }
 
 struct PlaybackEntryID: Equatable {

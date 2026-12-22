@@ -169,6 +169,9 @@ struct CreatorSpace: View {
       let height = g.size.height + g.safeAreaInsets.bottom
       pager(space)
         .frame(width: g.size.width, height: height, alignment: .top)
+        // On Duo the navigation controls sit beside this frame. Clip the whole strip
+        // to its viewport so adjacent sections can't draw there, even during a swipe.
+        .clipShape(RaisedClip(raise: topInset))
         .ignoresSafeArea(edges: .bottom)
         .onChange(of: [g.size.width, height, g.safeAreaInsets.top], initial: true) { _, v in
           if v[0] > 0, v[1] > 0 { pageSize = CGSize(width: v[0], height: v[1]) }
@@ -202,7 +205,7 @@ struct CreatorSpace: View {
     // The pager is the scroll view next to the bar: without this its soft edge washed the banner
     // out behind the bar.
     .piliScrollEdgeEffectHidden(!collapsed, for: .top)
-    // Pages sit below the bar; the banner draws above them, so neither scroller may clip it.
+    // The outer RaisedClip leaves room for the banner above the scroll view.
     .scrollClipDisabled()
     .scrollPosition(id: $paged)
     .piliOnScrollGeometryChange(for: CGFloat.self) { g in
@@ -1018,7 +1021,7 @@ private struct HeldInPlace: ViewModifier {
   }
 }
 
-/// A page's own rectangle, extended upwards by `raise` (the bar the banner reaches behind).
+/// The pager or page bounds, extended upwards behind the navigation bar for the banner.
 private struct RaisedClip: Shape {
   var raise: CGFloat
   func path(in rect: CGRect) -> Path {
