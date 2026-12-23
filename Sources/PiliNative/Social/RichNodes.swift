@@ -21,7 +21,7 @@ struct RichNode: Hashable {
     typealias Map = [String: Any]
     func string(_ v: Any?) -> String? {
       if let s = v as? String, !s.isEmpty { return s }
-      if let n = v as? NSNumber { return n.stringValue }
+      if let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.stringValue }
       return nil
     }
     func link(_ raw: String?) -> Target? {
@@ -64,8 +64,27 @@ struct RichNode: Hashable {
       {
         return RichNode(text: original ?? label ?? "抽奖结果", target: .url(url))
       }
-    case "RICH_TEXT_NODE_TYPE_BV":
-      n.target = link(rid) ?? link(jump)
+    case "RICH_TEXT_NODE_TYPE_AV", "RICH_TEXT_NODE_TYPE_BV", "RICH_TEXT_NODE_TYPE_CV",
+      "RICH_TEXT_NODE_TYPE_OGV_EP", "RICH_TEXT_NODE_TYPE_OGV_SEASON", "RICH_TEXT_NODE_TYPE_OPUS",
+      "RICH_TEXT_NODE_TYPE_USER", "RICH_TEXT_NODE_TYPE_LIVE":
+      // The summary of an opus sometimes omits jump_url. AV nodes carry a numeric rid.
+      n.target = link(jump)
+      if n.target == nil, let rid {
+        if let route = SharedLink.parse(rid) {
+          n.target = .route(route)
+        } else if let id = Int64(rid), id > 0, String(id) == rid {
+          switch kind {
+          case "RICH_TEXT_NODE_TYPE_AV": n.target = .route(.archive(id, nil))
+          case "RICH_TEXT_NODE_TYPE_CV": n.target = .route(.article(id))
+          case "RICH_TEXT_NODE_TYPE_OGV_EP": n.target = .route(.episode(id))
+          case "RICH_TEXT_NODE_TYPE_OGV_SEASON": n.target = .route(.season(id))
+          case "RICH_TEXT_NODE_TYPE_OPUS": n.target = .route(.opus(rid))
+          case "RICH_TEXT_NODE_TYPE_USER": n.target = .route(.creator(id))
+          case "RICH_TEXT_NODE_TYPE_LIVE": n.target = .route(.room(id))
+          default: break
+          }
+        }
+      }
     case "RICH_TEXT_NODE_TYPE_VIEW_PICTURE":
       let pics = (value["pics"] as? [Map] ?? []).compactMap(GalleryPicture.init)
       if !pics.isEmpty { return RichNode(text: label ?? "查看图片", target: .gallery(pics)) }

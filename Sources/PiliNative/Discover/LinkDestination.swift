@@ -52,7 +52,9 @@ struct LinkDestination: View {
     case .subscriptionSeason(let id): SubscriptionCollection(item:.init(id:id,type:21,title:"合集"))
     case .topic(let id): TopicFeed(topic: TopicLink(id: id, name: "话题"))
     case .articleList(let id): ArticleCollection(id: id)
-    case .opus(let id): DynamicDetail(id: id, resolveArticle: true)
+    // An explicit opus link already identifies the full document. The feed summary is
+    // lossy and a failure to fetch it should not prevent opening the document.
+    case .opus(let id): ArticleReader(opus: id)
     case .article(let id): ArticleReader(id: id)
     case .music(let id): MusicDetailView(id: id)
     case .match(let id): MatchDetailView(id: id)

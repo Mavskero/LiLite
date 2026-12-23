@@ -385,6 +385,7 @@ extension BiliAPI {
   func dynamic(_ id: String, byAlbum: Bool = false, expectedAccount: String? = nil) async throws
     -> DynamicEntry
   {
+    if expectedAccount == "" { try await DeviceActivationService.shared.waitForGuestRefresh() }
     let p = try await dynamicData(
       "/x/polymer/web-dynamic/v1/detail",
       [

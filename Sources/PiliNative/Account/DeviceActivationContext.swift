@@ -111,6 +111,12 @@ actor DeviceActivationService {
       }
     }
   }
+  /// Startup can replace the guest cookies while a detail request is in flight.
+  /// Join only an existing refresh. The caller still binds and verifies its own session.
+  func waitForGuestRefresh() async throws {
+    if let pending = guestPending { _ = try? await pending.task.value }
+    try Task.checkCancellation()
+  }
   private func refreshGuest() async {
     do {
       let context = try await jar.deviceActivationContext(owner: nil, requireReferenced: false)

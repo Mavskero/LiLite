@@ -8,6 +8,8 @@ struct ReadingDocument {
   var communities: [Community] = []
   var collectionTitle: String?, collectionInfo: String?
   var lead: [GalleryPicture] = []
+  var leadVideo: ArticleResource?
+  var attribution: (notice: String, number: String)?
   var shareCover: URL?, published: Int64?, restriction: ArticleResource?
   var comments: Int64?, forwards: Int64?
   var signature: ReplyAuthor?, liked: Bool?, favorite: Bool?, likes: Int64?, favorites: Int64?
@@ -114,11 +116,12 @@ extension BiliAPI {
   }
   func reading(opus: String, expectedAccount: String? = nil) async throws -> ReadingDocument {
     typealias Map = ArticleBody.Object
+    if expectedAccount == "" { try await DeviceActivationService.shared.waitForGuestRefresh() }
     let d = try await dynamicData(
       "/x/polymer/web-dynamic/v1/opus/detail",
       try await sign([
         "id": opus, "timezone_offset": String(-TimeZone.current.secondsFromGMT() / 60),
-        "features": "htmlNewStyle,articleEnhance,cardsEnhance,ugcDelete,editable,eva3CardOpus",
+        "features": ArticleBody.opusFeatures,
       ]), expectedAccount: expectedAccount)
     if let aid = ReadingDocument.number((d["fallback"] as? Map)?["id"]), aid > 0 {
       return try await reading(
@@ -156,10 +159,12 @@ extension BiliAPI {
         doc.authorID = ReadingDocument.number(a["mid"])
         doc.signature = ReplyAuthor(dynamic: a)
       }
-      if let display = (m["module_top"] as? Map)?["display"] as? Map,
-        let pics = (display["album"] as? Map)?["pics"] as? [Map]
-      {
-        doc.lead = pics.compactMap(GalleryPicture.init)
+      if let display = (m["module_top"] as? Map)?["display"] as? Map {
+        if let video = display["video"] as? Map {
+          doc.leadVideo = ArticleResource.parse(["type": "video", "video": video]).first
+        } else if let pics = (display["album"] as? Map)?["pics"] as? [Map] {
+          doc.lead = pics.compactMap(GalleryPicture.init)
+        }
       }
       if let stats = m["module_stat"] as? Map {
         doc.comments = ReadingDocument.number((stats["comment"] as? Map)?["count"])
@@ -191,19 +196,23 @@ extension BiliAPI {
         doc.collection =
           (c["id"] as? NSNumber)?.int64Value ?? (c["id"] as? String).flatMap(Int64.init)
       }
-      if let list = (m["module_content"] as? Map)?["paragraphs"] as? [Map] {
-        doc.blocks += ArticleBody.opus(list)
+      if let copyright = m["module_copyright"] as? Map {
+        doc.attribution = ArticleBody.attribution(copyright)
       }
+      doc.blocks += ArticleBody.module(m)
     }
     if let restriction = doc.restriction {
       doc.blocks = [.card(restriction)]
       doc.lead = []
+      doc.leadVideo = nil
+      doc.attribution = nil
       doc.commentID = nil
       doc.communities = []
       doc.collection = nil
       return doc
     }
-    guard !doc.blocks.isEmpty || !doc.lead.isEmpty else { throw ServiceError("这篇图文暂无可显示的正文") }
+    guard !doc.blocks.isEmpty || !doc.lead.isEmpty || doc.leadVideo != nil
+    else { throw ServiceError("这篇图文暂无可显示的正文") }
     return doc
   }
 }
@@ -249,7 +258,9 @@ struct ArticleReader: View {
   }
   private func story(_ article: ReadingDocument) -> some View {
     LazyVStack(alignment: .leading, spacing: 15) {
-      if !article.lead.isEmpty {
+      if let video = article.leadVideo {
+        resourceCard(video)
+      } else if !article.lead.isEmpty {
         ThresholdPager(count: article.lead.count, page: $leadPage, indicators: true) { i in
           GalleryLink(article.lead, index: i) { GalleryThumb(photo: article.lead[i]) }
         }
@@ -329,6 +340,13 @@ struct ArticleReader: View {
       }
       Divider().padding(.vertical, 2)
       ForEach(article.blocks.indices, id: \.self) { index in content(article.blocks[index]) }
+      if let attribution = article.attribution {
+        HStack(alignment: .firstTextBaseline) {
+          if !attribution.notice.isEmpty { Text(attribution.notice) }
+          Spacer(minLength: 0)
+          if !attribution.number.isEmpty { Text(attribution.number).layoutPriority(1) }
+        }.font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+      }
     }.padding(.vertical, 8)
   }
   private func authorLine(_ article: ReadingDocument) -> some View {
@@ -508,7 +526,7 @@ struct ArticleReader: View {
                     Date(timeIntervalSince1970: Double($0)).formatted(
                       date: .abbreviated, time: .omitted)
                   } ?? "", kind: "图文", link: url,
-                  cover: doc.shareCover ?? doc.lead.first?.url
+                  cover: doc.shareCover ?? doc.leadVideo?.cover ?? doc.lead.first?.url
                     ?? pictures.first?.url))
             }
           }
@@ -589,7 +607,8 @@ struct ArticleReader: View {
     }
   }
   @MainActor private func record(_ doc: ReadingDocument) async {
-    guard let oid = doc.commentID, let uid = accounts.state.owner(.role(.heartbeat)),
+    // A short photo post can also have an opus URL. Its discussion ID is not a CV number.
+    guard doc.commentType == 12, let oid = doc.commentID, let uid = accounts.state.owner(.role(.heartbeat)),
       UserDefaults.standard.object(forKey: "history.sync") as? Bool != false
     else { return }
     let key = uid + ":" + String(oid)
@@ -742,7 +761,12 @@ struct ArticleReader: View {
     }
   }
   @ViewBuilder private func resourceCard(_ c: ArticleResource) -> some View {
-    if let preview = c.opusPreview {
+    if let video = c.videoPreview {
+      resourceLink(c.target) {
+        ArticleVideoCard(card: c, video: video)
+      }
+      .buttonStyle(.plain)
+    } else if let preview = c.opusPreview {
       ArticleOpusCard(card: c, preview: preview) {
         if let target = c.target {
           resourceLink(target) {
@@ -809,6 +833,47 @@ struct ArticleReader: View {
         if !alt.isEmpty { Text(alt).piliFont(.caption).foregroundStyle(.secondary) }
       }
     }
+  }
+}
+private struct ArticleVideoCard: View {
+  let card: ArticleResource, video: ArticleResource.VideoPreview
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Color(uiColor: .tertiarySystemFill)
+        .aspectRatio(16 / 9, contentMode: .fit)
+        .overlay {
+          SiteThumbnail(url: card.cover) { image in
+            image.resizable().scaledToFill()
+          } placeholder: { Color.clear }
+        }
+        .overlay(alignment: .bottom) {
+          HStack(spacing: 8) {
+            Text(video.stats).lineLimit(1)
+            Spacer(minLength: 0)
+            if let duration = video.duration {
+              Text(duration).monospacedDigit().fixedSize()
+            }
+          }
+          .font(.caption.weight(.medium)).foregroundStyle(.white)
+          .padding(.horizontal, 12).padding(.bottom, 9).padding(.top, 24)
+          .background(LinearGradient(colors: [.clear, .black.opacity(0.65)],
+                                     startPoint: .top, endPoint: .bottom))
+        }
+        .overlay {
+          Image(systemName: "play.circle.fill").font(.system(size: 44))
+            .symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.5))
+            .accessibilityHidden(true)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: NativeGlass.cardRadius, style: .continuous))
+      Text(card.title).font(.subheadline.weight(.semibold))
+        .foregroundStyle(.primary).multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .contentShape(Rectangle())
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("播放视频，\(card.title)")
+    .accessibilityValue([video.duration, video.stats].compactMap { $0 }.joined(separator: " "))
   }
 }
 private struct ArticleOpusCard<Details: View>: View {

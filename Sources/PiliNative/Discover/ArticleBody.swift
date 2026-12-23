@@ -14,42 +14,129 @@ struct ArticleSpan: Equatable {
   }
 }
 struct ArticleResource: Equatable {
+  typealias Map = [String: Any]
   struct OpusPreview: Equatable {
     let text: String, pictures: [GalleryPicture]
     let aspect: Double
   }
+  struct VideoPreview: Equatable {
+    let duration: String?, stats: String
+  }
   var title: String, detail: String = "", cover: URL?, target: RichNode.Target?
   var opusPreview: OpusPreview? = nil
-  static func parse(_ card: [String: Any]) -> [Self] {
-    typealias M = [String: Any]
-    func text(_ value: Any?) -> String? {
-      if let s = value as? String, !s.isEmpty { return s }
-      if let n = value as? NSNumber { return n.stringValue }
-      if let m = value as? M { return text(m["text"] ?? m["title"]) }
-      return nil
-    }
-    func route(_ v: Any?) -> RichNode.Target? {
-      guard var s = text(v) else { return nil }
-      if s.hasPrefix("//") { s = "https:" + s }
-      if let r = SharedLink.parse(s) { return .route(r) }
-      if let u = URL(string: s), ["https", "http"].contains(u.scheme?.lowercased() ?? ""),
-        u.host != nil, u.user == nil, u.password == nil
-      {
-        return .url(u)
+  var videoPreview: VideoPreview? = nil
+
+  private static func text(_ value: Any?) -> String? {
+    if let s = value as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return s }
+    if let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.stringValue }
+    if let m = value as? Map { return text(m["text"]) ?? text(m["title"]) }
+    return nil
+  }
+  private static func positiveInteger(_ value: Any?) -> Int64? {
+    guard let s = text(value), s.utf8.allSatisfy({ (48...57).contains($0) }),
+      let n = Int64(s), n > 0 else { return nil }
+    return n
+  }
+  private static func route(_ v: Any?) -> RichNode.Target? {
+    guard let s = text(v) else { return nil }
+    if let r = SharedLink.parse(s) { return .route(r) }
+    return GalleryPicture.source(s).map(RichNode.Target.url)
+  }
+  private static func image(_ fields: [Any?]) -> URL? {
+    fields.lazy.compactMap { text($0).flatMap(GalleryPicture.source) }.first
+  }
+
+  /// Both the lead player and embedded videos can carry a part and a starting time.
+  /// Preserve these when the server supplies a bare BV/AV number instead of a full URL.
+  private static func video(_ f: Map, card: Map, links: [RichNode.Target]) -> Self {
+    let ts = f["video_ts"] as? Map
+    let title = [f["title"], f["link_show_text"], f["alt"], card["title"]].lazy.compactMap(text).first
+    let cover = image([f["cover"], f["pic"], f["poster"], f["url"]])
+    let bvid: String? = {
+      guard let bv = text(f["bvid"]), case .video(let id, nil) = SharedLink.parse(bv) else { return nil }
+      return id
+    }()
+    let aid = positiveInteger(f["avid"]) ?? positiveInteger(f["aid"])
+    var part = positiveInteger(f["cid"])
+    let seconds = positiveInteger(ts?["start_time"]) ?? positiveInteger(f["play_from_time"])
+    var start = seconds.flatMap { $0 < Int32.max ? Double($0) : nil }
+    func playable(_ link: SharedLink) -> SharedLink? {
+      switch link {
+      case .positioned(let base, let seconds):
+        guard let video = playable(base) else { return nil }
+        start = seconds
+        return video
+      case .archivePart(let base, let cid):
+        guard let video = playable(base) else { return nil }
+        part = cid
+        return video
+      case .archive(let id, let page):
+        // Mobile jump URLs often contain the AV number even when the BV is available.
+        if let bvid, aid == id { return .video(bvid, page) }
+        return link
+      case .video, .episode, .season, .course: return link
+      default: return nil
       }
-      return nil
     }
-    func positiveInteger(_ value: Any?) -> Int64? {
-      if let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
-      guard let s = text(value), s.utf8.allSatisfy({ (48...57).contains($0) }),
-        let n = Int64(s), n > 0 else { return nil }
-      return n
+    var dest: SharedLink?
+    for case .route(let link) in links {
+      if let match = playable(link) { dest = match; break }
     }
+    if dest == nil, let n = positiveInteger(f["epid"]) ?? positiveInteger(f["ep_id"]) {
+      dest = .episode(n)
+    }
+    if dest == nil, let bvid { dest = .video(bvid, nil) }
+    if dest == nil, let id = text(f["id"]), let link = SharedLink.parse(id) { dest = playable(link) }
+    if dest == nil, aid == nil, let season = positiveInteger(f["ssid"]) { dest = .season(season) }
+    if dest == nil, let n = aid ?? positiveInteger(f["id"]) ?? positiveInteger(card["oid"]) {
+      dest = .archive(n, nil)
+    }
+    if let link = dest, let cid = part {
+      switch link {
+      case .video, .archive: dest = .archivePart(link, cid)
+      default: break
+      }
+    }
+    if let link = dest, let start { dest = .positioned(link, start) }
+    let target = dest.map(RichNode.Target.route) ?? links.first
+    var result = Self(title: title ?? (target == nil ? "视频暂不可用" : "查看视频"),
+                      cover: cover, target: target)
+    guard target != nil else { return result }
+    let stats = (f["stat_infos"] as? [Map] ?? []).compactMap(text)
+    var duration = text(ts?["duration_text"]) ?? text(f["duration_text"])
+    if duration == nil, let seconds = positiveInteger(ts?["duration"]) ?? positiveInteger(f["duration"]),
+      seconds < Int32.max
+    {
+      duration = clockText(Double(seconds))
+    }
+    result.videoPreview = VideoPreview(duration: duration, stats: stats.joined(separator: "  "))
+    return result
+  }
+
+  static func parse(_ card: [String: Any]) -> [Self] {
+    typealias M = Map
     let raw = card["type"] as? String ?? ""
     let k = raw.replacingOccurrences(of: "LINK_CARD_TYPE_", with: "").lowercased()
     let isOpus = k == "eva3_opus" || k == "opus"
-    guard let c = card[k] as? M ?? (isOpus ? card : nil) else { return [] }
+    let c = card[k] as? M ?? card
     let f = c["info"] as? M ?? c
+    let links = [
+      f["jump_url"], f["jump_uri"], f["uri"], f["link"], c["jump_url"], c["jump_uri"],
+      c["resource_url"], f["resource_url"], card["jump_url"], card["resource_url"],
+    ].compactMap(route)
+    let restricted = [f, c, card].contains { value in
+      value["is_only_fans"] as? Bool == true || value["block"] is M
+    }
+    let removedUser = k == "eva3_user" && f["is_remove_account"] as? Bool == true
+    if k == "item_null" || removedUser || restricted {
+      let title = [f["title"], f["text"], f["link_show_text"], card["title"]].lazy.compactMap(text).first
+      let fallback = removedUser ? "账号已注销" : (restricted ? "内容受限" : "内容已失效")
+      let target = removedUser || k == "item_null" ? nil : links.first
+      return [Self(title: title ?? fallback, cover: nil, target: target)]
+    }
+    if ["eva3_video", "video", "archive", "ugc"].contains(k) {
+      return [video(f, card: card, links: links)]
+    }
     if isOpus {
       // The compact variant can carry just link_show_text and the outer oid.
       // Try each field independently: an empty string or JSON null is not a link.
@@ -57,20 +144,13 @@ struct ArticleResource: Equatable {
         f["title"], f["link_show_text"], c["title"], c["link_show_text"], card["title"],
         f["name"], f["text"],
       ].lazy.compactMap(text).first
-      var target = [
-        f["jump_url"], f["jump_uri"], c["jump_url"], c["jump_uri"], c["resource_url"],
-        f["resource_url"], card["jump_url"], card["resource_url"],
-      ].lazy.compactMap(route).first
-      let restricted = [f, c, card].contains { value in
-        value["is_only_fans"] as? Bool == true || value["block"] is M
-      }
-      if !restricted, target == nil {
+      var target = links.first
+      if target == nil {
         let ids = [f["opus_id"], c["opus_id"], card["oid"], f["id"], c["id"]]
         if let oid = ids.lazy.compactMap(positiveInteger).first { target = .route(.opus(String(oid))) }
       }
       guard title != nil || target != nil else { return [] }
       var resource = Self(title: title ?? "查看动态", cover: nil, target: target)
-      guard !restricted else { return [resource] }
       let media = f["pics"] as? [M] ?? []
       let pictures = media.compactMap(GalleryPicture.init)
       let summary = text(f["content"]) ?? text(f["summary"]) ?? text(f["desc"]) ?? ""
@@ -100,26 +180,51 @@ struct ArticleResource: Equatable {
       }
     }
     let user = f["user"] as? M
-    let title =
-      text(f["title"] ?? f["name"] ?? f["text"] ?? f["link_show_text"] ?? user?["name"])
-      ?? (k == "vote" || k == "eva3_vote" ? "投票" : nil)
-    guard let title else { return [] }
-    var target = route(f["jump_url"]) ?? route(f["jump_uri"]) ?? route(c["resource_url"])
+    var title = [
+      f["title"], f["name"], f["text"], f["link_show_text"], user?["name"], c["title"],
+      card["title"], (f["match_info"] as? M)?["title"],
+    ].lazy.compactMap(text).first
+    var target = links.first
     switch k {
-    case "vote", "eva3_vote": if let n = positiveInteger(f["vote_id"] ?? card["oid"]) { target = .vote(n) }
-    case "eva3_user": if let n = positiveInteger(user?["mid"]) { target = .route(.creator(n)) }
+    case "comment", "eva3_comment":
+      let source = f["source"] as? M
+      let content = f["content"] as? M
+      let words = content.map { ArticleBody.spans($0).map(\.value).joined() }
+      let message = [words, content?["raw_text"], f["content"], f["message"]].lazy.compactMap(text).first
+      let author = text(user?["name"]) ?? text(f["user_name"])
+      let heading = author.map { $0 + " 的评论" } ?? "引用评论"
+      if let oid = positiveInteger(source?["oid"]),
+        let type = positiveInteger(source?["reply_biz_type"]).flatMap(Int.init(exactly:)),
+        let reply = positiveInteger(f["id"]) ?? positiveInteger(f["rpid"])
+      {
+        let root = positiveInteger(f["root"]) ?? reply
+        target = .route(.replies(oid, type, root, root == reply ? nil : reply))
+      }
+      let detail = [heading, text(source?["title"])].compactMap { $0 }.joined(separator: " · ")
+      return [Self(title: message ?? title ?? heading, detail: detail,
+                   cover: image([user?["face"], source?["cover"]]),
+                   target: target ?? route(source?["jump_url"]))]
+    case "vote", "eva3_vote":
+      title = title ?? "投票"
+      if let n = positiveInteger(f["vote_id"]) ?? positiveInteger(card["oid"]) { target = .vote(n) }
+    case "eva3_user":
+      if let n = [user?["mid"], f["mid"], card["oid"]].lazy.compactMap(positiveInteger).first {
+        target = .route(.creator(n))
+        title = title ?? "查看 UP 主"
+      }
+    case "topic":
+      if let n = positiveInteger(f["id"]) { target = .route(.topic(n)) }
     case "music": if target == nil, let n = positiveInteger(f["id"]) { target = .route(.song(n)) }
     case "live": if target == nil, let n = positiveInteger(f["id"]) { target = .route(.room(n)) }
-    case "item_null": target = nil
     default: break
     }
-    let art = f["cover"] ?? f["poster"] ?? user?["face"]
-    let pic = text(art ?? (f["covers"] as? [String])?.first ?? (f["pics"] as? [M])?.first?["src"])
-      .flatMap(GalleryPicture.source)
+    guard let title = title ?? (target == nil ? nil : "查看详情") else { return [] }
+    let pic = image([f["cover"], f["poster"], user?["face"], f["face"],
+                     (f["covers"] as? [String])?.first, (f["pics"] as? [M])?.first?["src"]])
     let detail = [
       f["desc_first"], f["content"], (f["author"] as? M)?["name"], f["desc"], f["desc1"],
       f["desc2"], f["desc_second"], f["label"], f["author_name"], f["view"], f["reply"],
-      f["stat_text"], (f["source"] as? M)?["desc"],
+      f["stat_text"], f["sub_text"], (f["source"] as? M)?["desc"],
     ].compactMap(text).joined(separator: " · ")
     return [.init(title: title, detail: detail, cover: pic, target: target)]
   }
@@ -143,6 +248,49 @@ enum ArticleBlock: Equatable {
 }
 enum ArticleBody {
   typealias Object = [String: Any]
+  // Without each of the EVA3 flags the server may replace that card with ITEM_NULL.
+  static let opusFeatures = [
+    "htmlNewStyle", "articleEnhance", "cardsEnhance", "ugcDelete", "editable",
+    "eva3CardOpus", "eva3CardVideo", "eva3CardComment", "eva3CardVote", "eva3CardUser",
+  ].joined(separator: ",")
+
+  // A footer alone does not count as readable content.
+  static func attribution(_ info: Object) -> (notice: String, number: String)? {
+    func field(_ key: String) -> String {
+      (info[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+    let left = field("left_text"), number = field("right_text")
+    let notice = left.isEmpty ? field("text") : left
+    return notice.isEmpty && number.isEmpty ? nil : (notice, number)
+  }
+
+  /// Preserve the order of standalone resources around the main paragraphs.
+  static func module(_ module: Object) -> [ArticleBlock] {
+    if let rows = (module["module_content"] as? Object)?["paragraphs"] as? [Object] {
+      return opus(rows)
+    }
+    if let source = module["module_reprint_source"] as? Object {
+      if let original = source["source_opus"] as? Object {
+        var card: Object = ["type": "eva3_opus", "eva3_opus": original]
+        card["oid"] = source["source_oid"]
+        return ArticleResource.parse(card).map(ArticleBlock.card)
+      }
+      if let text = source["text"] as? String, !text.isEmpty { return [.paragraph([.init(value: text)])] }
+    }
+    if let items = (module["module_extend"] as? Object)?["items"] as? [Object] {
+      return items.flatMap { ArticleResource.parse(["type": "common", "common": $0]) }.map(ArticleBlock.card)
+    }
+    if let paywall = module["module_paywall"] as? Object {
+      let hint = (paywall["hint_text"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+      return [.card(.init(title: hint ?? "后续内容需解锁", cover: nil, target: nil))]
+    }
+    for kind in ["topic", "dispute", "item_null"] {
+      if let info = module["module_" + kind] as? Object {
+        return ArticleResource.parse(["type": kind, kind: info]).map(ArticleBlock.card)
+      }
+    }
+    return []
+  }
   static func spans(_ node: Object) -> [ArticleSpan] {
     (node["nodes"] as? [Object] ?? []).compactMap { n in
       let w = n["word"] as? Object
@@ -201,10 +349,16 @@ enum ArticleBody {
         "article-card", "video-card", "vote-card", "live-card", "goods-card", "mall-card",
       ] {
         guard let value = embeds[key] as? Object else { continue }
+        if key == "video-card" {
+          blocks += ArticleResource.parse(["type": "video", "video": value]).map(ArticleBlock.card)
+          break
+        }
         let id = (value["id"] as? String) ?? (value["id"] as? NSNumber)?.stringValue ?? ""
         let target: RichNode.Target?
         switch key {
-        case "article-card", "video-card": target = SharedLink.parse(id).map(RichNode.Target.route)
+        case "article-card":
+          target = SharedLink.parse(id).map(RichNode.Target.route)
+            ?? Int64(id).flatMap { $0 > 0 ? RichNode.Target.route(.article($0)) : nil }
         case "vote-card": target = Int64(id).flatMap { $0 > 0 ? RichNode.Target.vote($0) : nil }
         case "live-card":
           target = Int64(id).flatMap { $0 > 0 ? RichNode.Target.route(.room($0)) : nil }
@@ -212,7 +366,7 @@ enum ArticleBody {
         }
         let title =
           (value["alt"] as? String) ?? [
-            "video-card": "视频", "article-card": "专栏", "live-card": "直播", "vote-card": "投票",
+            "article-card": "专栏", "live-card": "直播", "vote-card": "投票",
             "goods-card": "商品", "mall-card": "商品",
           ][key] ?? "查看内容"
         blocks.append(
