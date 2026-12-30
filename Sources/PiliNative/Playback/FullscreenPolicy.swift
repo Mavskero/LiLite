@@ -1,5 +1,37 @@
 import Foundation
 
+/// Clockwise quarter turns from portrait. A Duo's inner display is mounted a quarter
+/// turn from the body. This tells us the axis even before UIKit has shown us which
+/// landscape is which. A player-forced orientation is not a calibration sample.
+struct RotationAlignment {
+  enum Action: Equatable {
+    case hold
+    case followDevice
+    case turn(to: Int)
+  }
+
+  let innerPhone: Bool
+  private(set) var offset: Int?
+
+  mutating func observe(device: Int, facing: Int) {
+    let delta = (facing - device + 4) % 4
+    guard !innerPhone || delta % 2 == 1 else { return }
+    offset = delta
+  }
+
+  func action(device: Int, facing: Int, landscapeOnly: Bool) -> Action {
+    if let offset {
+      let next = (device + offset) % 4
+      guard next != facing, (next % 2 == 1) == landscapeOnly else { return .hold }
+      return .turn(to: next)
+    }
+    // The first unfold can happen under a fullscreen lock. Let UIKit choose the
+    // side on the permitted axis without guessing a sign or forcing a half-turn.
+    guard innerPhone, (device % 2 == 0) == landscapeOnly else { return .hold }
+    return .followDevice
+  }
+}
+
 enum FullscreenMode: Int, CaseIterable {
   case video = 0
   case keep, portrait, landscape, ratio

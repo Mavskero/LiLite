@@ -123,6 +123,7 @@ enum OrientationTrace {
   }
   static func refresh(_ scene: UIWindowScene) {
     guard let window = keyWindow(scene) else { return }
+    trackScreen(scene)
     var top = window.rootViewController
     while let next = top?.presentedViewController { top = next }
     top?.setNeedsUpdateOfSupportedInterfaceOrientations()
@@ -131,8 +132,11 @@ enum OrientationTrace {
     if mask.intersection(current).isEmpty {
       // Turned by request, not with the device: says nothing of how the two line up.
       let id = ObjectIdentifier(scene)
-      forcing.insert(id)
-      DispatchQueue.main.asyncAfter(deadline: .now() + 1) { forcing.remove(id) }
+      let ticket = UUID()
+      forcing[id] = ticket
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+        if forcing[id] == ticket { forcing[id] = nil }
+      }
       OrientationTrace.log("request \(mask.rawValue) from \(OrientationTrace.name(scene.interfaceOrientation))")
       scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
         OrientationTrace.log("request refused: \(error)")
@@ -147,6 +151,7 @@ enum OrientationTrace {
   /// owns, so their classes get the getter patched once, answering for the person's choice.
   static func updateLock(_ scene: UIWindowScene) {
     guard #available(iOS 26.0, *) else { return }
+    trackScreen(scene)
     watchDevice()
     for window in scene.windows { refreshLock(window.rootViewController) }
   }
@@ -180,17 +185,22 @@ enum OrientationTrace {
   }
   private static var wishes: [ObjectIdentifier: Bool] = [:]
   /// Scenes just back in the foreground, for a moment.
-  private static var returning: [ObjectIdentifier: Bool] = [:]
+  private static var returning: [ObjectIdentifier: UUID] = [:]
   /// Back from the background: hold where the scene was, and if the system brought it back facing
   /// a direction left out (laid out upright for the app switcher), ask to turn it round.
   static func returned(_ scene: UIWindowScene) {
     let id = ObjectIdentifier(scene)
-    returning[id] = true
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { returning[id] = nil }
+    let ticket = UUID()
+    returning[id] = ticket
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak scene] in
+      guard returning[id] == ticket else { return }
+      returning[id] = nil
+      if let scene { alignAfterUnfold(scene) }
+    }
     refresh(scene)
   }
   /// Scenes `refreshAll` asked to turn: that turn is not the device's.
-  private static var forcing = Set<ObjectIdentifier>()
+  private static var forcing: [ObjectIdentifier: UUID] = [:]
   /// The window a view controller answers for. A cover or sheet being presented or dismissed is
   /// asked while its view is out of the window; without one it answered "unlocked", and the inner
   /// screen's scene followed the device upright as fullscreen closed.
@@ -206,11 +216,18 @@ enum OrientationTrace {
   /// A lock holds the one direction the scene faces, so landscape left could not turn to landscape
   /// right. When the device itself turns toward another kept direction, the scene is let go until
   /// it has followed (`sceneTurned`), then locked again; toward a direction left out it stays put.
-  private static var turning: [ObjectIdentifier: UIInterfaceOrientationMask] = [:]
+  private struct Turn {
+    let ticket = UUID()
+    let target: UIInterfaceOrientationMask
+    let device: Int
+  }
+  private static var turning: [ObjectIdentifier: Turn] = [:]
   /// Quarter turns between how the device is held and how a scene on that screen then faces, by
   /// screen (outer / inner). The unfolded Duo's inner screen sits a quarter turn off the body the
   /// device reports its direction for; learned each time a scene follows the device.
-  private static var offsets: [Bool: Int] = [:]
+  private static var alignments: [Bool: RotationAlignment] = [:]
+  private static var screens: [ObjectIdentifier: Bool] = [:]
+  private static var awaitingAlignment = Set<ObjectIdentifier>()
   private static var watching = false
   /// The device direction last reported, and per scene which way the device went for the turn it
   /// is let go for: 1 clockwise, -1 the other way.
@@ -231,8 +248,8 @@ enum OrientationTrace {
       guard let device = turns(UIDevice.current.orientation) else { return }
       if lastDevice == nil { lastDevice = device }
       for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-      where offsets[screenKey(scene)] == nil && byScene[ObjectIdentifier(scene)] == nil
-        && !forcing.contains(ObjectIdentifier(scene)) { learn(scene) }
+      where alignments[screenKey(scene)]?.offset == nil && byScene[ObjectIdentifier(scene)] == nil
+        && forcing[ObjectIdentifier(scene)] == nil { learn(scene) }
     }
   }
   /// Clockwise quarter turns from portrait.
@@ -248,9 +265,55 @@ enum OrientationTrace {
   private static let interfaceTurns: [UIInterfaceOrientation] = [.portrait, .landscapeLeft, .portraitUpsideDown, .landscapeRight]
   private static func turns(_ interface: UIInterfaceOrientation) -> Int? { interfaceTurns.firstIndex(of: interface) }
   private static func screenKey(_ scene: UIWindowScene) -> Bool { WindowCanvas.isLarge(scene.screen.bounds.size) }
+  private static func alignment(_ scene: UIWindowScene) -> RotationAlignment {
+    let large = screenKey(scene)
+    return alignments[large] ?? RotationAlignment(innerPhone: large && UIDevice.current.userInterfaceIdiom == .phone)
+  }
   private static func learn(_ scene: UIWindowScene) {
     guard let device = turns(UIDevice.current.orientation), let facing = turns(scene.interfaceOrientation) else { return }
-    offsets[screenKey(scene)] = (facing - device + 4) % 4
+    var mapping = alignment(scene)
+    mapping.observe(device: device, facing: facing)
+    alignments[screenKey(scene)] = mapping
+  }
+  /// The presenting page can stop receiving layout updates under the fullscreen cover.
+  /// Watch the actual scene and discard the previous display's in-flight turn, not the player.
+  @discardableResult private static func trackScreen(_ scene: UIWindowScene) -> Bool {
+    let id = ObjectIdentifier(scene), large = screenKey(scene)
+    guard screens[id] != large else { return false }
+    let old = screens.updateValue(large, forKey: id)
+    guard old != nil else { return false }
+    cancelTurn(scene)
+    wishes[id] = nil
+    forcing[id] = nil
+    if alignment(scene).innerPhone { awaitingAlignment.insert(id) }
+    else { awaitingAlignment.remove(id) }
+    OrientationTrace.log("screen changed large \(large) fullscreen \(byScene[id] != nil)")
+    DispatchQueue.main.async { [weak scene] in
+      guard let scene, screens[id] == large, scene.activationState == .foregroundActive else { return }
+      refresh(scene)
+      alignAfterUnfold(scene)
+    }
+    return true
+  }
+  private static func alignAfterUnfold(_ scene: UIWindowScene) {
+    let id = ObjectIdentifier(scene)
+    guard scene.activationState == .foregroundActive, returning[id] == nil,
+      awaitingAlignment.remove(id) != nil, let device = turns(UIDevice.current.orientation) else { return }
+    follow(scene, device: device, step: nil)
+  }
+  private static func cancelTurn(_ scene: UIWindowScene) {
+    let id = ObjectIdentifier(scene)
+    turning[id] = nil
+    if spins.removeValue(forKey: id) != nil { reveal(scene, from: nil) }
+  }
+  static func disconnected(_ scene: UIWindowScene) {
+    let id = ObjectIdentifier(scene)
+    cancelTurn(scene)
+    screens[id] = nil
+    wishes[id] = nil
+    forcing[id] = nil
+    returning[id] = nil
+    awaitingAlignment.remove(id)
   }
   private static func deviceTurned() {
     OrientationTrace.log("device \(UIDevice.current.orientation.rawValue)")
@@ -260,52 +323,65 @@ enum OrientationTrace {
     for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
       // Away (background, app switcher, Control Center) or just back: the report says where the
       // device went meanwhile, not that the person turned it toward another kept direction.
-      guard scene.activationState == .foregroundActive, !(returning[ObjectIdentifier(scene)] ?? false) else { continue }
-      // The first report says how the device is held at launch, when the scene faced that way.
-      // A locked scene faces where it was held, not where the device is: learning from it would
-      // put the offset a quarter turn off, and later turns upright would be taken for sideways.
-      guard let offset = offsets[screenKey(scene)] else {
-        if lockWish(keyWindow(scene)) != true { learn(scene) }
-        continue
-      }
-      guard let limit = userLimit(keyWindow(scene)) else { continue }
-      let next = interfaceTurns[(device + offset) % 4]
-      let target = UIInterfaceOrientationMask(rawValue: 1 << next.rawValue)
-      guard next != scene.interfaceOrientation, !limit.intersection(target).isEmpty else { continue }
       let id = ObjectIdentifier(scene)
-      OrientationTrace.log("let go toward \(OrientationTrace.name(next)) offset \(offset)")
-      turning[id] = target
-      // Only a half turn keeps the size, so only then can the windows be turned back and round.
-      // Inner screen / iPad only: the resizable scene there is the one the lock turns without motion.
-      if screenKey(scene), let from = turns(scene.interfaceOrientation), let to = turns(next), (from - to + 4) % 4 == 2 {
-        spins[id] = step == 3 ? -1 : 1
-      }
-      if spins[id] != nil { dip(scene) }
-      updateLock(scene)
-      // The jump comes about a tenth of a second later; if it does not, show the scene again.
+      guard !trackScreen(scene), scene.activationState == .foregroundActive, returning[id] == nil else { continue }
+      follow(scene, device: device, step: step)
+    }
+  }
+  private static func follow(_ scene: UIWindowScene, device: Int, step: Int?) {
+    let id = ObjectIdentifier(scene), window = keyWindow(scene), mapping = alignment(scene)
+    if mapping.offset == nil, turning[id] == nil, byScene[id] == nil, forcing[id] == nil, lockWish(window) != true {
+      learn(scene)
+      return
+    }
+    guard let limit = userLimit(window), let facing = turns(scene.interfaceOrientation) else { return }
+    let target: UIInterfaceOrientationMask
+    let action = mapping.action(device: device, facing: facing, landscapeOnly: limit.contains(.landscapeLeft))
+    switch action {
+    case .hold:
+      if turning[id] != nil { cancelTurn(scene); updateLock(scene) }
+      return
+    case .followDevice:
+      // No side has been observed yet. UIKit may already be on the right one.
+      // Don't dim the window or request a particular side until we know.
+      target = limit.subtracting(.init(rawValue: 1 << scene.interfaceOrientation.rawValue))
+    case .turn(let to):
+      target = .init(rawValue: 1 << interfaceTurns[to].rawValue)
+    }
+    guard turning[id]?.device != device, !target.isEmpty else { return }
+    cancelTurn(scene)
+    let turn = Turn(target: target, device: device)
+    turning[id] = turn
+    OrientationTrace.log("let go \(action) target \(target.rawValue) device \(device)")
+    if case .turn(let to) = action, screenKey(scene), (facing - to + 4) % 4 == 2 {
+      spins[id] = step == 3 ? -1 : 1
+      dip(scene)
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak scene] in
-        guard spins.removeValue(forKey: id) != nil, let scene else { return }
+        guard turning[id]?.ticket == turn.ticket, spins.removeValue(forKey: id) != nil, let scene else { return }
         reveal(scene, from: nil)
       }
-      // In case the turn never comes (the system's rotation lock): hold still again.
-      DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak scene] in
-        guard turning[id] == target else { return }
-        turning[id] = nil
-        spins[id] = nil
-        if let scene { updateLock(scene) }
-      }
+    }
+    updateLock(scene)
+    // UIKit can decline the turn, or already be on the right side during calibration.
+    DispatchQueue.main.asyncAfter(deadline: .now() + (action == .followDevice ? 0.6 : 1.5)) { [weak scene] in
+      guard turning[id]?.ticket == turn.ticket, let scene else { return }
+      cancelTurn(scene)
+      updateLock(scene)
     }
   }
   /// The scene changed direction or size: locks again once it faces where the device turned.
   static func sceneTurned(_ scene: UIWindowScene, from previous: UIInterfaceOrientation) {
     let id = ObjectIdentifier(scene)
+    if trackScreen(scene) { return }
     OrientationTrace.log("scene \(OrientationTrace.name(previous)) -> \(OrientationTrace.name(scene.interfaceOrientation)) \(OrientationTrace.name(scene.activationState)) device \(UIDevice.current.orientation.rawValue)")
     // Turned with the device (not to a direction fullscreen asked for): how the two line up.
-    if scene.interfaceOrientation != previous, byScene[id] == nil, !forcing.contains(id),
+    let current = UIInterfaceOrientationMask(rawValue: 1 << scene.interfaceOrientation.rawValue)
+    let arrived = turning[id].map { !$0.target.intersection(current).isEmpty } ?? false
+    let followed = arrived && turning[id]?.device == turns(UIDevice.current.orientation)
+    let free = byScene[id] == nil && turning[id] == nil && returning[id] == nil
+    if scene.interfaceOrientation != previous, free || followed, forcing[id] == nil,
       scene.activationState == .foregroundActive { learn(scene) }
-    if let target = turning[id],
-      !target.intersection(UIInterfaceOrientationMask(rawValue: 1 << scene.interfaceOrientation.rawValue)).isEmpty
-    {
+    if arrived {
       turning[id] = nil
       // `willTransition` did not come: late, but still better than the jump.
       if let spin = spins.removeValue(forKey: id) { reveal(scene, from: .pi * spin) }

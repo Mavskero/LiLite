@@ -20,6 +20,9 @@ import UIKit
     else { return }
     TheaterOrientation.sceneTurned(windowScene, from: previous.interfaceOrientation)
   }
+  func sceneDidDisconnect(_ scene: UIScene) {
+    if let scene = scene as? UIWindowScene { TheaterOrientation.disconnected(scene) }
+  }
   func sceneWillResignActive(_ scene: UIScene) {
     OrientationTrace.log("willResignActive \((scene as? UIWindowScene).map { OrientationTrace.name($0.interfaceOrientation) } ?? "")")
   }
